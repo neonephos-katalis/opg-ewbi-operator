@@ -25,6 +25,7 @@ import (
 	opgmodels "github.com/neonephos-katalis/opg-ewbi-operator/api/ewbi/models"
 	"github.com/neonephos-katalis/opg-ewbi-operator/api/operator/v1beta1"
 	"github.com/neonephos-katalis/opg-ewbi-operator/internal/opg"
+	"github.com/neonephos-katalis/opg-ewbi-operator/pkg/uuid"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -204,7 +205,13 @@ func (r *FederationReconciler) CreateFederation(ctx context.Context, fed *v1beta
 		return fmt.Errorf("Federation %s not established (408 Timeout)", fed.Name)
 	case statusCode == 409:
 		handleFederationProblemDetails(log, statusCode, res.ApplicationproblemJSON409)
-		fed.Status.State = v1beta1.FederationStateFailed
+		if fed.Status.FederationContextId == "" {
+			fed.Status.FederationContextId = uuid.CreateFederationContextId(fed.Spec.FederationData.OrigOPFederationId, fed.Spec.FederationData.InitialDate, fed.Spec.FederationData.OrigOPCountryCode)
+		}
+		if fed.Status.State == "" || fed.Status.State == v1beta1.FederationStateNotAvailable {
+			fed.Status.State = v1beta1.FederationStateAvailable
+		}
+		return nil
 	case statusCode == 422:
 		handleFederationProblemDetails(log, statusCode, res.ApplicationproblemJSON422)
 		fed.Status.State = v1beta1.FederationStateFailed
