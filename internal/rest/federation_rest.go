@@ -204,13 +204,7 @@ func (r *FederationReconciler) CreateFederation(ctx context.Context, fed *v1beta
 		return fmt.Errorf("Federation %s not established (408 Timeout)", fed.Name)
 	case statusCode == 409:
 		handleFederationProblemDetails(log, statusCode, res.ApplicationproblemJSON409)
-		if fed.Status.FederationContextId == "" {
-			fed.Status.FederationContextId = uuid.CreateFederationContextId(fed.Spec.FederationData.OrigOPFederationId, fed.Spec.FederationData.InitialDate, fed.Spec.FederationData.OrigOPCountryCode)
-		}
-		if fed.Status.State == "" || fed.Status.State == v1beta1.FederationStateNotAvailable {
-			fed.Status.State = v1beta1.FederationStateAvailable
-		}
-		return nil
+		fed.Status.State = v1beta1.FederationStateFailed
 	case statusCode == 422:
 		handleFederationProblemDetails(log, statusCode, res.ApplicationproblemJSON422)
 		fed.Status.State = v1beta1.FederationStateFailed
