@@ -101,8 +101,11 @@ func (r *ApplicationDeploymentReconciler) CreateApplicationDeployment(ctx contex
 		handleApplicationDeploymentProblemDetails(log, statusCode, res.ApplicationproblemJSON404)
 		a.Status.AppInstanceInfo.AppInstanceState = v1beta1.ApplicationDeploymentStateFailed
 	case statusCode == 409:
-		handleApplicationDeploymentProblemDetails(log, statusCode, res.ApplicationproblemJSON409)
-		a.Status.AppInstanceInfo.AppInstanceState = v1beta1.ApplicationDeploymentStateFailed
+		// 409 on create: the host already has this resource (e.g. a previous POST whose
+		// reply was lost, or two reconciles racing). It exists on the host, so wait for its
+		// callbacks instead of marking it failed.
+		log.Info(">>> [AppDep][REST] 409 on create: the resource already exists on the host, keeping it PENDING", "name", a.Name, "namespace", a.Namespace)
+		a.Status.AppInstanceInfo.AppInstanceState = v1beta1.ApplicationDeploymentStatePending
 	case statusCode == 422:
 		handleApplicationDeploymentProblemDetails(log, statusCode, res.ApplicationproblemJSON422)
 		a.Status.AppInstanceInfo.AppInstanceState = v1beta1.ApplicationDeploymentStateFailed

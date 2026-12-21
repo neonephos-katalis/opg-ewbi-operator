@@ -130,8 +130,11 @@ func (r *ImageReconciler) CreateImage(ctx context.Context, image *v1beta1.Image,
 		handleFileProblemDetails(log, statusCode, res.ApplicationproblemJSON404)
 		image.Status.State = v1beta1.ImageStateError
 	case statusCode == 409:
-		handleFileProblemDetails(log, statusCode, res.ApplicationproblemJSON409)
-		image.Status.State = v1beta1.ImageStateError
+		// 409 on create: the host already has this resource (e.g. a previous POST whose
+		// reply was lost, or two reconciles racing). It exists on the host, so wait for its
+		// callbacks instead of marking it failed.
+		log.Info(">>> [Image][REST] 409 on create: the resource already exists on the host, keeping it PENDING", "name", image.Name, "namespace", image.Namespace)
+		image.Status.State = v1beta1.ImageStatePending
 	case statusCode == 422:
 		handleFileProblemDetails(log, statusCode, res.ApplicationproblemJSON422)
 		image.Status.State = v1beta1.ImageStateError

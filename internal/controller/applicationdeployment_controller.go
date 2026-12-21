@@ -202,9 +202,15 @@ func (r *ApplicationDeploymentReconciler) Reconcile(ctx context.Context, req ctr
 		}
 	} else {
 		// Guest ApplicationDeployment handling
+		// The id label is written together with the create sent to the partner. A reconcile that
+		// sees the label but still an empty state runs before the status patch of the reconcile
+		// that sent it (the label patch triggers it): do not send the create a second time.
+		if isNewAppDeploy && appDeploy.Labels[v1beta1.ResourceIdLabel] != "" {
+			log.Info(">>> [AppDeploy] Create already sent to the partner, waiting for its status.", "name", appDeploy.Name, "namespace", appDeploy.Namespace)
+			return ctrl.Result{}, nil
+		}
 		if isNewAppDeploy {
-			appDeploy.Status.AppInstanceInfo.AppInstanceState = v1beta1.ApplicationDeploymentStatePending
-
+			// Wait for the zone and the onboarding before touching the state (see Artefact).
 			// Check if the ZONE si AVAILABLE
 			if !isRest {
 				zoneObj := &v1beta1.AvailabilityZone{}
@@ -249,6 +255,7 @@ func (r *ApplicationDeploymentReconciler) Reconcile(ctx context.Context, req ctr
 				log.Info(">>> [AppOnboard] ApplicationOnboarding is not ONBOARDED for ApplicationDeployment.", "name", appDeploy.Name, "namespace", appDeploy.Namespace, "appId", appDeploy.Spec.AppId, "state", appOnboardObj.Status.State)
 				return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 			}
+			appDeploy.Status.AppInstanceInfo.AppInstanceState = v1beta1.ApplicationDeploymentStatePending
 			if err := extClient.CreateApplicationDeployment(ctx, &appDeploy, fed); err != nil {
 				log.Error(err, ">>> [AppDeploy] Error APPLYING/UPDATING SPEC ApplicationDeployment.", "name", appDeploy.Name, "namespace", appDeploy.Namespace)
 				return ctrl.Result{}, err

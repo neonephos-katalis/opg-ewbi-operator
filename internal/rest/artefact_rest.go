@@ -178,8 +178,11 @@ func (r *ArtefactReconciler) CreateArtefact(ctx context.Context, art *v1beta1.Ar
 		handleArtefactProblemDetails(log, statusCode, res.ApplicationproblemJSON404)
 		art.Status.State = v1beta1.ArtefactStateError
 	case statusCode == 409:
-		handleArtefactProblemDetails(log, statusCode, res.ApplicationproblemJSON409)
-		art.Status.State = v1beta1.ArtefactStateError
+		// 409 on create: the host already has this resource (e.g. a previous POST whose
+		// reply was lost, or two reconciles racing). It exists on the host, so wait for its
+		// callbacks instead of marking it failed.
+		log.Info(">>> [Artefact][REST] 409 on create: the resource already exists on the host, keeping it PENDING", "name", art.Name, "namespace", art.Namespace)
+		art.Status.State = v1beta1.ArtefactStatePending
 	case statusCode == 422:
 		handleArtefactProblemDetails(log, statusCode, res.ApplicationproblemJSON422)
 		art.Status.State = v1beta1.ArtefactStateError

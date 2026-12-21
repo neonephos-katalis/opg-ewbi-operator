@@ -214,6 +214,13 @@ func (r *ImageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res 
 		return ctrl.Result{}, nil
 	} else {
 		// Guest IMAGE handling
+		// The id label is written together with the create sent to the partner. A reconcile that
+		// sees the label but still an empty state runs before the status patch of the reconcile
+		// that sent it (the label patch triggers it): do not send the create a second time.
+		if isNewImage && image.Labels[v1beta1.ResourceIdLabel] != "" {
+			log.Info(">>> [Image] Create already sent to the partner, waiting for its status.", "name", image.Name, "namespace", image.Namespace)
+			return ctrl.Result{}, nil
+		}
 		if isNewImage {
 			image.Status.State = v1beta1.ImageStatePending
 			image.Labels[v1beta1.ResourceIdLabel] = "image-" + uuid.V5(image.Spec.ImageId+image.Spec.FederationContextId)

@@ -212,9 +212,16 @@ func (r *ArtefactReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		return ctrl.Result{}, nil
 	} else {
 		// Guest Artefact handling
+		// The id label is written together with the create sent to the partner. A reconcile that
+		// sees the label but still an empty state runs before the status patch of the reconcile
+		// that sent it (the label patch triggers it): do not send the create a second time.
+		if isNewArtefact && art.Labels[v1beta1.ResourceIdLabel] != "" {
+			log.Info(">>> [Artefact] Create already sent to the partner, waiting for its status.", "name", art.Name, "namespace", art.Namespace)
+			return ctrl.Result{}, nil
+		}
 		if isNewArtefact {
-			art.Status.State = v1beta1.ArtefactStatePending
-			art.Labels[v1beta1.ResourceIdLabel] = "art-" + uuid.V5(art.Spec.ArtefactId+art.Spec.FederationContextId)
+			// Wait for the images before touching the state: a PENDING state with no create sent
+			// would never be retried (it is no longer "new").
 			componentSpec := art.Spec.ArtefactBody.ComponentSpec
 			for _, component := range componentSpec {
 				image := component.Images
@@ -231,7 +238,8 @@ func (r *ArtefactReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 						return ctrl.Result{}, err
 					}
 					if len(imageList.Items) == 0 {
-						log.Info(">>> [Artefact] No Image foud for Artefact ", "name", art.Name, "naemspace", art.Namespace, "imageId", imageId)
+						log.Info(">>> [Artefact] No Image found for Artefact, waiting.", "name", art.Name, "namespace", art.Namespace, "imageId", imageId)
+						return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 					}
 					imageObj = &imageList.Items[0]
 					if imageObj.Status.State != v1beta1.ImageStateReady {
@@ -240,6 +248,8 @@ func (r *ArtefactReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 					}
 				}
 			}
+			art.Status.State = v1beta1.ArtefactStatePending
+			art.Labels[v1beta1.ResourceIdLabel] = "art-" + uuid.V5(art.Spec.ArtefactId+art.Spec.FederationContextId)
 			if err := extClient.CreateArtefact(ctx, &art, fed); err != nil {
 				log.Error(err, ">>> [Artefact] Error APPLYING/UPDATING SPEC Artefact.", "name", art.Name, "namespace", art.Namespace)
 				return ctrl.Result{}, err
