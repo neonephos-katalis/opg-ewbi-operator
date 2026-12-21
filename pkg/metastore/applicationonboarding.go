@@ -3,7 +3,6 @@ package metastore
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8scli "sigs.k8s.io/controller-runtime/pkg/client"
@@ -75,7 +74,7 @@ func (c *k8sClient) searchApplication(ctx context.Context, federationContextId s
 			return &app, nil
 		}
 	}
-	return nil, errors.Errorf("Application not found for federationContextId: %s and appId: %s and role: %s", federationContextId, appId, role)
+	return nil, errors.Wrapf(ErrNotFound, "Application not found for federationContextId: %s and appId: %s and role: %s", federationContextId, appId, role)
 }
 
 func (a *OnboardApplication) artefacts() []string {
@@ -113,10 +112,6 @@ func (a *OnboardApplication) qosProfile() *v1beta1.AppQoSProfile {
 		MultiUserClients:    defaultIfNil((*string)(a.AppQoSProfile.MultiUserClients)),
 		NoOfUsersPerAppInst: int(*a.AppQoSProfile.NoOfUsersPerAppInst),
 	}
-}
-
-func k8sCustomResourceNameFromApplicationID(federationContextID, appID string) string {
-	return fmt.Sprintf("%s-%s", applicationOnboardingKind, uuidV5Fn(federationContextID+"/"+appID))
 }
 
 type appComponentSpec struct {

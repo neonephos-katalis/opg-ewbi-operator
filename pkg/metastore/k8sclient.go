@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/pkg/errors"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -131,24 +132,30 @@ func (c *k8sClient) OnboardApplication(ctx context.Context, app *OnboardApplicat
 	return obj, nil
 }
 
+// RemoveApplication deletes the HOST ApplicationOnboarding. It is looked up by its spec: the name
+// it used to compute ("applicationOnboarding-<uuid>") is not the one given at creation
+// ("apponboard-<uuid>"), so the onboarding was never deleted.
 func (c *k8sClient) RemoveApplication(ctx context.Context, federationContextID, id string) error {
-	fed, err := c.searchFederation(ctx, federationContextID, "HOST")
-	if err != nil {
+	if _, err := c.searchFederation(ctx, federationContextID, "HOST"); err != nil {
 		return err
 	}
-	appId := k8sCustomResourceNameFromApplicationID(federationContextID, id)
-	if err := c.kubernetes.Delete(context.TODO(), &v1beta1.ApplicationOnboarding{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      appId,
-			Namespace: fed.Namespace,
-		},
-	}, &k8scli.DeleteOptions{}); err != nil {
+	app, err := c.searchApplication(ctx, federationContextID, id, "HOST")
+	if err != nil {
+		return errors.Wrap(ErrNotFound, err.Error())
+	}
+	if err := c.kubernetes.Delete(context.TODO(), app, &k8scli.DeleteOptions{}); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil // already deleted
+		}
 		return errors.Wrapf(err, "unable to remove application")
 	}
 	return nil
 }
 
-func (c *k8sClient) RemoveApplicationDeployment(ctx context.Context, federationContextID, appInstanceId, appId string) error {
+// RemoveApplicationDeployment deletes the HOST ApplicationDeployment. The parameters were declared as
+// (appInstanceId, appId) while every caller passes (appId, appInstanceId): the name of the resource
+// was computed with the two ids swapped, so it was never found and never deleted.
+func (c *k8sClient) RemoveApplicationDeployment(ctx context.Context, federationContextID, appId, appInstanceId string) error {
 	fed, err := c.searchFederation(ctx, federationContextID, "HOST")
 	if err != nil {
 		return err
@@ -160,6 +167,9 @@ func (c *k8sClient) RemoveApplicationDeployment(ctx context.Context, federationC
 			Namespace: fed.Namespace,
 		},
 	}, &k8scli.DeleteOptions{}); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil // already deleted
+		}
 		return errors.Wrapf(err, "unable to remove application instance")
 	}
 	return nil
