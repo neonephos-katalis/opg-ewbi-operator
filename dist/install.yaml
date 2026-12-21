@@ -3615,6 +3615,7 @@ spec:
                     - UPDATE
                     - ADD
                     - REMOVE
+                    - STATUS
                     type: string
                   updateDate:
                     format: date-time
