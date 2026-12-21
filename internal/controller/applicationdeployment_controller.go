@@ -205,7 +205,10 @@ func (r *ApplicationDeploymentReconciler) Reconcile(ctx context.Context, req ctr
 		// The id label is written together with the create sent to the partner. A reconcile that
 		// sees the label but still an empty state runs before the status patch of the reconcile
 		// that sent it (the label patch triggers it): do not send the create a second time.
-		if isNewAppDeploy && appDeploy.Labels[v1beta1.ResourceIdLabel] != "" {
+		// REST only: there a second create is a second POST, answered 409. In K8s mode the create
+		// is an idempotent apply, and the state is copied from the HOST resource, which is empty
+		// until the host operator reconciles it: the guest must keep applying until it is set.
+		if isRest && isNewAppDeploy && appDeploy.Labels[v1beta1.ResourceIdLabel] != "" {
 			log.Info(">>> [AppDeploy] Create already sent to the partner, waiting for its status.", "name", appDeploy.Name, "namespace", appDeploy.Namespace)
 			return ctrl.Result{}, nil
 		}
