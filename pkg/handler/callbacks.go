@@ -24,7 +24,7 @@ func (h *handler) FileStatusCallbackLink(c echo.Context, federationCallbackId mo
 	return c.JSON(http.StatusNoContent, nil)
 }
 
-// (POST /{federationCallbackId}/partnerDetailsCallbackLink')
+// (POST /{federationCallbackId}/partnerDetailsCallbackLink)
 func (h *handler) PartnerDetailsCallback(c echo.Context, federationCallbackId models.FederationCallbackId) error {
 	ctx := h.getRequestContextFunc(c)
 

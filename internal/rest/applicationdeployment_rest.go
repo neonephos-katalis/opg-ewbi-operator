@@ -24,6 +24,7 @@ import (
 	opgmodels "github.com/neonephos-katalis/opg-ewbi-operator/api/ewbi/models"
 	"github.com/neonephos-katalis/opg-ewbi-operator/api/operator/v1beta1"
 	"github.com/neonephos-katalis/opg-ewbi-operator/internal/opg"
+	"github.com/neonephos-katalis/opg-ewbi-operator/pkg/uuid"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -63,7 +64,9 @@ func (r *ApplicationDeploymentReconciler) CreateApplicationDeployment(ctx contex
 		ZoneInfo:            zone,
 	}
 	params := opgmodels.InstallAppParams{
-		IdempotencyKey: "1",
+		// GSMA: a unique id in UUID format per request. Derived from the deployment, so that a
+		// retry of the same deployment keeps the key and two deployments never share it.
+		IdempotencyKey: uuid.V5(fed.Status.FederationContextId + a.Spec.AppId + a.Spec.AppInstanceId + a.Spec.ZoneId),
 	}
 	res, err := r.GetOPGClient(
 		fed.Status.FederationContextId,

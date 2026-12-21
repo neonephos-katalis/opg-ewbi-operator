@@ -36,6 +36,9 @@ func main() {
 	}
 
 	e := echo.New()
+	// Turn a panic in a handler into a 500 response (and a log line) instead of
+	// dropping the connection, which the partner only sees as an EOF.
+	e.Use(middleware.Recover())
 	// Captures request and response payloads and log them
 	if conf.Camara.LogLevel == "debug" {
 		e.Use(middleware.BodyDump(func(c echo.Context, reqBody, resBody []byte) {

@@ -75,7 +75,7 @@ func (c *k8sClient) searchApplicationDeployment(ctx context.Context, federationC
 		return nil, err
 	}
 	if len(depList.Items) == 0 {
-		return nil, errors.Errorf("ApplicationDeployment not found for federationContextId: %s and appInstanceId: %s and role: %s", federationContextId, appInstanceId, role)
+		return nil, errors.Wrapf(ErrNotFound, "ApplicationDeployment not found for federationContextId: %s and appInstanceId: %s and role: %s", federationContextId, appInstanceId, role)
 	}
 	for i := range depList.Items {
 		dep := depList.Items[i]
@@ -83,5 +83,5 @@ func (c *k8sClient) searchApplicationDeployment(ctx context.Context, federationC
 			return &dep, nil
 		}
 	}
-	return nil, errors.Errorf("ApplicationDeployment not found for federationContextId: %s and appInstanceId: %s and role: %s", federationContextId, appInstanceId, role)
+	return nil, errors.Wrapf(ErrNotFound, "ApplicationDeployment not found for federationContextId: %s and appInstanceId: %s and role: %s", federationContextId, appInstanceId, role)
 }

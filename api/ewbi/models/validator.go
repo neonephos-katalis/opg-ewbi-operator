@@ -7,13 +7,18 @@ import (
 
 	"github.com/deepmap/oapi-codegen/pkg/middleware"
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/labstack/echo/v4"
 )
 
 func ValidatorOption(swagger *openapi3.T) *middleware.Options {
 	return &middleware.Options{
-		// Options: openapi3filter.Options{
-		// }
+		Options: openapi3filter.Options{
+			// FederationContextId is declared readOnly, but the GSMA callbacks
+			// (e.g. partnerStatusLink) list it as a *required* request field:
+			// rejecting read-only properties in requests makes those callbacks fail with 400.
+			ExcludeReadOnlyValidations: true,
+		},
 		Skipper: func(c echo.Context) bool {
 			return strings.HasPrefix(c.Request().Header.Get("Content-Type"), "multipart/form-data")
 		},
