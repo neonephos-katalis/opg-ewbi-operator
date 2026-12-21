@@ -57,12 +57,9 @@ func (m *UploadArtefact) componentSpec() []v1beta1.ComponentSpec {
 			images = append(images, image)
 		}
 		out[i] = v1beta1.ComponentSpec{
-			ComponentName: componentSpec.ComponentName,
-			Images:        images,
-			CommandLineParams: &v1beta1.CommandLineParams{
-				Command:     componentSpec.CommandLineParams.Command,
-				CommandArgs: defaultIfNil(componentSpec.CommandLineParams.CommandArgs),
-			},
+			ComponentName:     componentSpec.ComponentName,
+			Images:            images,
+			CommandLineParams: commandLineParams(componentSpec.CommandLineParams),
 			NumOfInstances:    int32(componentSpec.NumOfInstances),
 			RestartPolicy:     string(componentSpec.RestartPolicy),
 			ExposedInterfaces: exposedInterfaces,
@@ -77,13 +74,25 @@ func (m *UploadArtefact) componentSpec() []v1beta1.ComponentSpec {
 	return out
 }
 
+// commandLineParams converts the optional commandLineParams of a component
+// (a nil pointer used to make the API panic).
+func commandLineParams(p *models.CommandLineParams) *v1beta1.CommandLineParams {
+	if p == nil {
+		return nil
+	}
+	return &v1beta1.CommandLineParams{
+		Command:     p.Command,
+		CommandArgs: defaultIfNil(p.CommandArgs),
+	}
+}
+
 func (c *k8sClient) searchArtefact(ctx context.Context, federationContextId string, artefactId string, role string) (*v1beta1.Artefact, error) {
 	var artefactList v1beta1.ArtefactList
 	if err := c.kubernetes.List(ctx, &artefactList, &k8scli.ListOptions{Namespace: c.getNamespace()}); err != nil {
 		return nil, err
 	}
 	if len(artefactList.Items) == 0 {
-		return nil, errors.Errorf("Artefact not found for federationContextId: %s and artefactId: %s and role: %s", federationContextId, artefactId, role)
+		return nil, errors.Wrapf(ErrNotFound, "Artefact not found for federationContextId: %s and artefactId: %s and role: %s", federationContextId, artefactId, role)
 	}
 	for i := range artefactList.Items {
 		artefact := artefactList.Items[i]
@@ -91,7 +100,7 @@ func (c *k8sClient) searchArtefact(ctx context.Context, federationContextId stri
 			return &artefact, nil
 		}
 	}
-	return nil, errors.Errorf("Artefact not found for federationContextId: %s and artefactId: %s and role: %s", federationContextId, artefactId, role)
+	return nil, errors.Wrapf(ErrNotFound, "Artefact not found for federationContextId: %s and artefactId: %s and role: %s", federationContextId, artefactId, role)
 }
 
 func (c *k8sClient) UploadArtefact(ctx context.Context, artefact *UploadArtefact) (*v1beta1.Artefact, error) {
@@ -118,12 +127,27 @@ func (c *k8sClient) UploadArtefact(ctx context.Context, artefact *UploadArtefact
 				AppProviderId:          artefact.AppProviderId,
 				ArtefactName:           artefact.ArtefactName,
 				ArtefactVersionInfo:    artefact.ArtefactVersionInfo,
-				ArtefactDescription:    string(artefact.ArtefactDescriptorType),
+				ArtefactDescription:    defaultIfNil(artefact.ArtefactDescription),
 				ArtefactVirtType:       string(artefact.ArtefactVirtType),
 				ComponentSpec:          artefact.componentSpec(),
 				ArtefactDescriptorType: string(artefact.ArtefactDescriptorType),
+				ArtefactFileName:       defaultIfNil(artefact.ArtefactFileName),
 			},
 		},
+	}
+	if artefact.ArtefactFileFormat != nil {
+		artefactHost.Spec.ArtefactBody.ArtefactFileFormat = string(*artefact.ArtefactFileFormat)
+	}
+	if artefact.RepoType != nil {
+		artefactHost.Spec.ArtefactBody.RepoType = string(*artefact.RepoType)
+	}
+	if loc := artefact.ArtefactRepoLocation; loc != nil {
+		artefactHost.Spec.ArtefactBody.ArtefactRepoLocation = &v1beta1.ArtefactRepoLocation{
+			RepoURL:  defaultIfNil(loc.RepoURL),
+			UserName: defaultIfNil(loc.UserName),
+			Password: defaultIfNil(loc.Password),
+			Token:    defaultIfNil(loc.Token),
+		}
 	}
 
 	if err := c.createK8sObject(artefactHost); err != nil {
@@ -133,7 +157,9 @@ func (c *k8sClient) UploadArtefact(ctx context.Context, artefact *UploadArtefact
 }
 
 func (c *k8sClient) GetArtefact(ctx context.Context, federationContextID, id string) (*Artefact, error) {
-	artefact, err := c.searchArtefact(ctx, federationContextID, id, "GUEST")
+	// GET /{fcid}/artefact/{id} is served by the host: the artefact is stored with relation HOST
+	// (as for GetFile). Searching GUEST always returned "not found".
+	artefact, err := c.searchArtefact(ctx, federationContextID, id, "HOST")
 	if err != nil {
 		return nil, err
 	}
@@ -152,15 +178,19 @@ func (c *k8sClient) GetArtefact(ctx context.Context, federationContextID, id str
 				VisibilityType: models.InterfaceDetailsVisibilityType(ei.VisibilityType),
 			}
 		}
-		componentSpec[i] = models.ComponentSpec{
-			ComponentName: cs.ComponentName,
-			CommandLineParams: &models.CommandLineParams{
+		var cmdParams *models.CommandLineParams
+		if cs.CommandLineParams != nil {
+			cmdParams = &models.CommandLineParams{
 				Command:     cs.CommandLineParams.Command,
 				CommandArgs: &cs.CommandLineParams.CommandArgs,
-			},
-			Images:         imagesIds,
-			NumOfInstances: int32(cs.NumOfInstances),
-			RestartPolicy:  models.ComponentSpecRestartPolicy(cs.RestartPolicy),
+			}
+		}
+		componentSpec[i] = models.ComponentSpec{
+			ComponentName:     cs.ComponentName,
+			CommandLineParams: cmdParams,
+			Images:            imagesIds,
+			NumOfInstances:    int32(cs.NumOfInstances),
+			RestartPolicy:     models.ComponentSpecRestartPolicy(cs.RestartPolicy),
 			ComputeResourceProfile: models.ComputeResourceInfo{
 				CpuArchType:    models.ComputeResourceInfoCpuArchType(cs.ComputeResourceProfile.CPUArchType),
 				CpuExclusivity: &cs.ComputeResourceProfile.CPUExclusivity,

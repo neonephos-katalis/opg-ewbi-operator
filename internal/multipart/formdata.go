@@ -106,6 +106,22 @@ func SerializeUploadArtefactMultipartBody(aMPBody opgmodels.UploadArtefactMultip
 	if err := aReader.addComponentSpecField("componentSpec", aMPBody.ComponentSpec); err != nil {
 		return nil, "", err
 	}
+	if aMPBody.RepoType != nil {
+		if err := aReader.addFormField("repoType", string(*aMPBody.RepoType)); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := aReader.addObjectRepoLocationFormField("artefactRepoLocation", aMPBody.ArtefactRepoLocation); err != nil {
+		return nil, "", err
+	}
+	if err := aReader.addFormFieldPtr("artefactFileName", aMPBody.ArtefactFileName); err != nil {
+		return nil, "", err
+	}
+	if aMPBody.ArtefactFileFormat != nil {
+		if err := aReader.addFormField("artefactFileFormat", string(*aMPBody.ArtefactFileFormat)); err != nil {
+			return nil, "", err
+		}
+	}
 	if aMPBody.ArtefactNotifLink != nil { // Handle potential nil pointer
 		if err := aReader.addFormField("artefactNotifLink", string(*aMPBody.ArtefactNotifLink)); err != nil {
 			return nil, "", err
@@ -174,7 +190,8 @@ func (f MultipartReader) addObjectRepoLocationFormField(
 	fieldName string,
 	repoLocation *opgmodels.ObjectRepoLocation,
 ) error {
-	if repoLocation != (&opgmodels.ObjectRepoLocation{}) {
+	// compare the value, not the pointer: a pointer to a new struct is never equal to repoLocation
+	if repoLocation != nil && *repoLocation != (opgmodels.ObjectRepoLocation{}) {
 		repoLocationJSON, err := json.Marshal(repoLocation)
 		if err != nil {
 			return err
