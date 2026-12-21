@@ -8185,7 +8185,7 @@ paths:
           $ref: "#/components/responses/520"
         default:
           $ref: "#/components/responses/default"
-  /{federationCallbackId}/partnerDetailsCallbackLink':
+  /{federationCallbackId}/partnerDetailsCallbackLink:
     post:
       operationId: PartnerDetailsCallback
       parameters:
