@@ -19,12 +19,15 @@ package rest
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/neonephos-katalis/opg-ewbi-operator/api/ewbi/models"
 	opgmodels "github.com/neonephos-katalis/opg-ewbi-operator/api/ewbi/models"
 	"github.com/neonephos-katalis/opg-ewbi-operator/api/operator/v1beta1"
 	"github.com/neonephos-katalis/opg-ewbi-operator/internal/opg"
+	"github.com/neonephos-katalis/opg-ewbi-operator/pkg/zones"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -91,31 +94,20 @@ func (r *FederationReconciler) CreateFederation(ctx context.Context, fed *v1beta
 	case statusCode == 200:
 		federResponse := res.JSON200
 		log.Info(">>> [Federation][REST] 200 (Create) - Federation meta-info request accepted.", "name", fed.Name, "namespace", fed.Namespace)
-		var zones []v1beta1.ZoneDetails
+		// Zones offered by the host: they become the zones of the federation (AVAILABLE).
+		// Zones added later by the host arrive with the ZONES/ADD partnerStatusLink callback.
+		var offered []models.ZoneDetails
 		if federResponse.OfferedAvailabilityZones != nil {
-			offeredZones := *federResponse.OfferedAvailabilityZones
-			// Preallochiamo la slice per evitare riallocazioni di memoria durante il ciclo
-			zones = make([]v1beta1.ZoneDetails, 0, len(offeredZones))
-
-			for _, z := range offeredZones {
-				var geoLocation string
-				if z.Geolocation != nil {
-					geoLocation = *z.Geolocation
-				}
-				zones = append(zones, v1beta1.ZoneDetails{
-					GeographyDetails: z.GeographyDetails,
-					Geolocation:      geoLocation,
-					ZoneId:           z.ZoneId,
-				})
-			}
+			offered = *federResponse.OfferedAvailabilityZones
 		}
+		zoneDetails := zones.FromAPI(offered, fed.Status.ZoneDetails)
 
 		// Early return: se non ci sono cambiamenti sostanziali, usciamo prima di copiare tutti i campi
-		if CompareSameAZs(fed.Status.ZoneDetails, zones) && fed.Status.State == v1beta1.FederationStateAvailable {
+		if CompareSameAZs(fed.Status.ZoneDetails, zoneDetails) && fed.Status.State == v1beta1.FederationStateAvailable {
 			return nil
 		}
 
-		fed.Status.ZoneDetails = zones
+		fed.Status.ZoneDetails = zoneDetails
 
 		if federResponse.FederationExpiryDate != nil {
 			fed.Status.FederationExpiryDate = metav1.Time{Time: *federResponse.FederationExpiryDate}
@@ -126,51 +118,12 @@ func (r *FederationReconciler) CreateFederation(ctx context.Context, fed *v1beta
 		if federResponse.FederationContextId != nil {
 			fed.Status.FederationContextId = *federResponse.FederationContextId
 		}
-		if edse := federResponse.EdgeDiscoveryServiceEndPoint; edse != nil {
-			endpoint := v1beta1.ServiceEndpoint{
-				Fqdn: *edse.Fqdn,
-				Port: edse.Port,
-			}
-
-			if edse.Ipv4Addresses != nil {
-				source := *edse.Ipv4Addresses
-				for i, ip := range source {
-					// Conversione esplicita da models.Ipv4Addr a v1beta1.IPv4String
-					endpoint.Ipv4Addresses[i] = ip
-				}
-			}
-
-			if edse.Ipv6Addresses != nil {
-				source := *edse.Ipv6Addresses
-				for i, ip := range source {
-					endpoint.Ipv6Addresses[i] = ip.(string)
-				}
-			}
-
-			fed.Status.EdgeDiscoveryServiceEndPoint = &endpoint
+		// the inline conversion indexed nil slices and panicked as soon as the host sent an IP
+		if federResponse.EdgeDiscoveryServiceEndPoint != nil {
+			fed.Status.EdgeDiscoveryServiceEndPoint = mapServiceEndpointToK8s(federResponse.EdgeDiscoveryServiceEndPoint)
 		}
-
-		if lse := federResponse.LcmServiceEndPoint; lse != nil {
-			endpoint := v1beta1.ServiceEndpoint{
-				Fqdn: *lse.Fqdn,
-				Port: lse.Port,
-			}
-
-			if lse.Ipv4Addresses != nil {
-				source := *lse.Ipv4Addresses
-				for i, ip := range source {
-					endpoint.Ipv4Addresses[i] = ip
-				}
-			}
-
-			if lse.Ipv6Addresses != nil {
-				source := *lse.Ipv6Addresses
-				for i, ip := range source {
-					endpoint.Ipv6Addresses[i] = ip.(string)
-				}
-			}
-
-			fed.Status.LcmServiceEndPoint = &endpoint
+		if federResponse.LcmServiceEndPoint != nil {
+			fed.Status.LcmServiceEndPoint = mapServiceEndpointToK8s(federResponse.LcmServiceEndPoint)
 		}
 
 		if federResponse.PartnerOPFederationId != nil {
@@ -276,31 +229,29 @@ func (r *FederationReconciler) PatchFederation(ctx context.Context, fed *v1beta1
 	case statusCode == 200:
 		updateResponse := res.JSON200
 		log.Info(">>> [Federation][REST] 200 (Update) - Federation meta-info request accepted", "name", fed.Name, "namespace", fed.Namespace)
-		var zones []v1beta1.ZoneDetails
-		offeredZones := *updateResponse.OfferedAvailabilityZones
-		// Preallochiamo la slice per evitare riallocazioni di memoria durante il ciclo
-		zones = make([]v1beta1.ZoneDetails, 0, len(offeredZones))
-		for _, z := range offeredZones {
-			var geoLocation string
-			if z.Geolocation != nil {
-				geoLocation = *z.Geolocation
-			}
-			zones = append(zones, v1beta1.ZoneDetails{
-				GeographyDetails: z.GeographyDetails,
-				Geolocation:      geoLocation,
-				ZoneId:           z.ZoneId,
-			})
+		// all the fields of this response are optional: they used to be dereferenced unchecked
+		var offered []models.ZoneDetails
+		if updateResponse.OfferedAvailabilityZones != nil {
+			offered = *updateResponse.OfferedAvailabilityZones
 		}
+		zoneDetails := zones.FromAPI(offered, fed.Status.ZoneDetails)
 		// Early return: se non ci sono cambiamenti sostanziali, usciamo prima di copiare tutti i campi
-		if CompareSameAZs(fed.Status.ZoneDetails, zones) && fed.Status.State == v1beta1.FederationStateAvailable {
+		if CompareSameAZs(fed.Status.ZoneDetails, zoneDetails) && fed.Status.State == v1beta1.FederationStateAvailable {
 			return nil
 		}
 
-		fed.Status.ZoneDetails = zones
-		fed.Status.FixedNetworkIds = *updateResponse.AllowedFixedNetworkIds
-		fed.Status.MobileNetworkIds = &v1beta1.MobileNetworkIds{
-			Mcc:  *updateResponse.AllowedMobileNetworkIds.Mcc,
-			Mncs: *updateResponse.AllowedMobileNetworkIds.Mncs,
+		fed.Status.ZoneDetails = zoneDetails
+		if updateResponse.AllowedFixedNetworkIds != nil {
+			fed.Status.FixedNetworkIds = *updateResponse.AllowedFixedNetworkIds
+		}
+		if mn := updateResponse.AllowedMobileNetworkIds; mn != nil {
+			fed.Status.MobileNetworkIds = &v1beta1.MobileNetworkIds{}
+			if mn.Mcc != nil {
+				fed.Status.MobileNetworkIds.Mcc = *mn.Mcc
+			}
+			if mn.Mncs != nil {
+				fed.Status.MobileNetworkIds.Mncs = *mn.Mncs
+			}
 		}
 		fed.Status.EdgeDiscoveryServiceEndPoint = mapServiceEndpointToK8s(updateResponse.EdgeDiscoveryServiceEndPoint)
 		fed.Status.LcmServiceEndPoint = mapServiceEndpointToK8s(updateResponse.LcmServiceEndPoint)
@@ -570,7 +521,14 @@ func (r *FederationReconciler) RenewalFederation(ctx context.Context, fed *v1bet
 		fed.Status.FederationExpiryDate = metav1.Time{Time: renewalResponse.FederationExpiryDate}
 		fed.Status.FederationRenewalDate = metav1.Time{Time: renewalResponse.FederationRenewalDate}
 		fed.Status.State = v1beta1.FederationStateAvailable
-		fed.Status.FederationContextId = *renewalResponse.FederationContextId
+		if renewalResponse.FederationContextId != nil {
+			fed.Status.FederationContextId = *renewalResponse.FederationContextId
+		}
+	case statusCode == 501:
+		// The partner does not implement RenewFederation: keep the federation as it is and do
+		// not try again (the renewal date is cleared), it will expire at its expiry date.
+		log.Info(">>> [Federation][REST] 501 - Partner does not support RenewFederation, federation not renewed.", "name", fed.Name, "namespace", fed.Namespace, "expiryDate", fed.Status.FederationExpiryDate)
+		fed.Status.FederationRenewalDate = metav1.Time{}
 	case statusCode == 400:
 		handleFederationProblemDetails(log, statusCode, res.ApplicationproblemJSON400)
 		fed.Status.State = v1beta1.FederationStateFailed
@@ -659,9 +617,104 @@ func (r *FederationReconciler) DeleteFederation(ctx context.Context, fed *v1beta
 }
 
 // Update (Callback)
+// UpdateFederationStatus (HOST side) notifies the guest of the federation state (e.g. LOCKED)
+// through its partnerStatusLink.
 func (r *FederationReconciler) UpdateFederationStatus(ctx context.Context, fed *v1beta1.Federation) error {
 	log := ctrl.Log
-	log.Info(">>> [Federation][REST] UpdateFederationStatus not implemented.", "name", fed.Name, "namespace", fed.Namespace)
+	if fed.Spec.FederationData.RestOptions == nil || fed.Spec.FederationData.RestOptions.PartnerStatusLink == "" {
+		log.Info(">>> [Federation][REST] No partnerStatusLink configured in Federation, skipping callback", "name", fed.Name, "namespace", fed.Namespace)
+		return nil
+	}
+	status := opgmodels.Status(fed.Status.State)
+	if err := r.sendPartnerStatus(ctx, fed, opgmodels.PartnerStatusLinkJSONRequestBody{
+		FederationStatus: &status,
+		ObjectType:       opgmodels.PartnerStatusLinkJSONBodyObjectTypeFEDERATION,
+		OperationType:    opgmodels.PartnerStatusLinkJSONBodyOperationTypeSTATUS,
+	}); err != nil {
+		return err
+	}
+	log.Info(">>> [Federation][REST] Federation status callback sent to the guest", "name", fed.Name, "namespace", fed.Namespace, "state", fed.Status.State)
+	return nil
+}
+
+// NotifyZones (HOST side) tells the guest about the changes of the offered zones, with the
+// GSMA partnerStatusLink callback: one request per allowed objectType/operationType pair,
+// ZONES/ADD (addZones), ZONES/REMOVE (removeZones) and ZONES/STATUS (zoneStatus).
+// It stops at the first refused request, so that the caller retries the whole notification.
+func (r *FederationReconciler) NotifyZones(ctx context.Context, fed *v1beta1.Federation, changes zones.Changes) error {
+	log := ctrl.Log
+	if fed.Spec.FederationData.RestOptions == nil || fed.Spec.FederationData.RestOptions.PartnerStatusLink == "" {
+		log.Info(">>> [Federation][REST] No partnerStatusLink configured in Federation, zones not notified", "name", fed.Name, "namespace", fed.Namespace)
+		return nil
+	}
+	if len(changes.Add) > 0 {
+		if err := r.sendPartnerStatus(ctx, fed, opgmodels.PartnerStatusLinkJSONRequestBody{
+			ObjectType:    opgmodels.PartnerStatusLinkJSONBodyObjectTypeZONES,
+			OperationType: opgmodels.PartnerStatusLinkJSONBodyOperationTypeADD,
+			AddZones:      zones.ToAPI(changes.Add),
+		}); err != nil {
+			return err
+		}
+	}
+	if len(changes.Remove) > 0 {
+		remove := append([]opgmodels.ZoneIdentifier(nil), changes.Remove...)
+		if err := r.sendPartnerStatus(ctx, fed, opgmodels.PartnerStatusLinkJSONRequestBody{
+			ObjectType:    opgmodels.PartnerStatusLinkJSONBodyObjectTypeZONES,
+			OperationType: opgmodels.PartnerStatusLinkJSONBodyOperationTypeREMOVE,
+			RemoveZones:   &remove,
+		}); err != nil {
+			return err
+		}
+	}
+	if len(changes.Status) > 0 {
+		zoneStatus := make([]struct {
+			Status opgmodels.Status         `json:"status"`
+			ZoneId opgmodels.ZoneIdentifier `json:"zoneId"`
+		}, 0, len(changes.Status))
+		for _, s := range changes.Status {
+			zoneStatus = append(zoneStatus, struct {
+				Status opgmodels.Status         `json:"status"`
+				ZoneId opgmodels.ZoneIdentifier `json:"zoneId"`
+			}{Status: opgmodels.Status(s.Status), ZoneId: s.ZoneId})
+		}
+		if err := r.sendPartnerStatus(ctx, fed, opgmodels.PartnerStatusLinkJSONRequestBody{
+			ObjectType:    opgmodels.PartnerStatusLinkJSONBodyObjectTypeZONES,
+			OperationType: opgmodels.PartnerStatusLinkJSONBodyOperationTypeSTATUS,
+			ZoneStatus:    &zoneStatus,
+		}); err != nil {
+			return err
+		}
+	}
+	log.Info(">>> [Federation][REST] Zone changes notified to the guest", "name", fed.Name, "namespace", fed.Namespace,
+		"added", len(changes.Add), "removed", len(changes.Remove), "status", len(changes.Status))
+	return nil
+}
+
+// sendPartnerStatus POSTs a GSMA partnerStatusLink callback to the guest. federationContextId
+// and modificationDate are required by the GSMA spec and set here. Katalis releases before this
+// one reject federationContextId as read-only (400): in that case the request is sent again
+// without it, so that a guest that is not updated yet still gets the notification.
+func (r *FederationReconciler) sendPartnerStatus(ctx context.Context, fed *v1beta1.Federation, body opgmodels.PartnerStatusLinkJSONRequestBody) error {
+	log := ctrl.Log
+	fcid := fed.Status.FederationContextId
+	body.FederationContextId = &fcid
+	body.ModificationDate = time.Now().UTC()
+	opgClient := r.GetOPGClient(fcid, fed.Spec.FederationData.RestOptions.PartnerStatusLink, "host")
+
+	res, err := opgClient.PartnerStatusLinkWithResponse(ctx, fcid, body)
+	if err != nil {
+		return err
+	}
+	if res.StatusCode() == 400 && strings.Contains(strings.ToLower(string(res.Body)), "readonly") {
+		log.Info(">>> [Federation][REST] Guest rejects federationContextId in the callback (older Katalis), retrying without it", "name", fed.Name, "namespace", fed.Namespace)
+		body.FederationContextId = nil
+		if res, err = opgClient.PartnerStatusLinkWithResponse(ctx, fcid, body); err != nil {
+			return err
+		}
+	}
+	if code := res.StatusCode(); code < 200 || code >= 300 {
+		return fmt.Errorf("partnerStatusLink callback %s/%s refused by the guest: HTTP %d %s", body.ObjectType, body.OperationType, code, string(res.Body))
+	}
 	return nil
 }
 
@@ -694,36 +747,15 @@ func (r *FederationReconciler) DetailsFederation(ctx context.Context, fed *v1bet
 	switch {
 	case statusCode == 200:
 		log.Info(">>> [Federation][REST] 200 - Expected response to a successful call back signup", "status", statusCode)
+		// optional fields: the pointers inside the endpoints used to be dereferenced unchecked
 		if res.JSON200.EdgeDiscoveryServiceEndPoint != nil {
-			fed.Status.EdgeDiscoveryServiceEndPoint = &v1beta1.ServiceEndpoint{
-				Fqdn:          *res.JSON200.EdgeDiscoveryServiceEndPoint.Fqdn,
-				Port:          res.JSON200.EdgeDiscoveryServiceEndPoint.Port,
-				Ipv4Addresses: *res.JSON200.EdgeDiscoveryServiceEndPoint.Ipv4Addresses,
-				// Ipv6Addresses: *res.JSON200.EdgeDiscoveryServiceEndPoint.Ipv6Addresses,
-			}
+			fed.Status.EdgeDiscoveryServiceEndPoint = mapServiceEndpointToK8s(res.JSON200.EdgeDiscoveryServiceEndPoint)
 		}
 		if res.JSON200.LcmServiceEndPoint != nil {
-			fed.Status.LcmServiceEndPoint = &v1beta1.ServiceEndpoint{
-				Fqdn:          *res.JSON200.LcmServiceEndPoint.Fqdn,
-				Port:          res.JSON200.LcmServiceEndPoint.Port,
-				Ipv4Addresses: *res.JSON200.LcmServiceEndPoint.Ipv4Addresses,
-				// Ipv6Addresses: *res.JSON200.LcmServiceEndPoint.Ipv6Addresses,
-			}
+			fed.Status.LcmServiceEndPoint = mapServiceEndpointToK8s(res.JSON200.LcmServiceEndPoint)
 		}
 		if res.JSON200.OfferedAvailabilityZones != nil {
-			offeredZones := make([]v1beta1.ZoneDetails, len(*res.JSON200.OfferedAvailabilityZones))
-			for i, zd := range *res.JSON200.OfferedAvailabilityZones {
-				var geoLocation string
-				if zd.Geolocation != nil {
-					geoLocation = *zd.Geolocation
-				}
-				offeredZones[i] = v1beta1.ZoneDetails{
-					GeographyDetails: zd.GeographyDetails,
-					Geolocation:      geoLocation,
-					ZoneId:           zd.ZoneId,
-				}
-			}
-			fed.Status.ZoneDetails = offeredZones
+			fed.Status.ZoneDetails = zones.FromAPI(*res.JSON200.OfferedAvailabilityZones, fed.Status.ZoneDetails)
 		}
 		if res.JSON200.PartnerOPCountryCode != nil {
 			fed.Status.PartnerOPCountryCode = *res.JSON200.PartnerOPCountryCode
@@ -734,10 +766,13 @@ func (r *FederationReconciler) DetailsFederation(ctx context.Context, fed *v1bet
 		if res.JSON200.PartnerOPFixedNetworkCodes != nil {
 			fed.Status.FixedNetworkIds = *res.JSON200.PartnerOPFixedNetworkCodes
 		}
-		if res.JSON200.PartnerOPMobileNetworkCodes != nil {
-			fed.Status.MobileNetworkIds = &v1beta1.MobileNetworkIds{
-				Mcc:  *res.JSON200.PartnerOPMobileNetworkCodes.Mcc,
-				Mncs: *res.JSON200.PartnerOPMobileNetworkCodes.Mncs,
+		if mn := res.JSON200.PartnerOPMobileNetworkCodes; mn != nil {
+			fed.Status.MobileNetworkIds = &v1beta1.MobileNetworkIds{}
+			if mn.Mcc != nil {
+				fed.Status.MobileNetworkIds.Mcc = *mn.Mcc
+			}
+			if mn.Mncs != nil {
+				fed.Status.MobileNetworkIds.Mncs = *mn.Mncs
 			}
 		}
 		fed.Status.FederationExpiryDate = metav1.NewTime(res.JSON200.FederationExpiryDate)
@@ -778,7 +813,7 @@ func (r *FederationReconciler) UpdateFederationDetailsStatus(ctx context.Context
 	log := ctrl.Log
 
 	// Check if callback is configured
-	if fed.Spec.FederationData.RestOptions.PartnerStatusLink == "" {
+	if fed.Spec.FederationData.RestOptions == nil || fed.Spec.FederationData.RestOptions.PartnerStatusLink == "" {
 		log.Info(">>> [AppDep][REST] No callback StatusLink configured in Federation, skipping callback")
 		return nil
 	}
@@ -786,17 +821,6 @@ func (r *FederationReconciler) UpdateFederationDetailsStatus(ctx context.Context
 		return fmt.Errorf("Missing platform caps for federation %s", fed.Name)
 	}
 
-	var offeredZones []models.ZoneDetails
-	if len(fed.Status.ZoneDetails) > 0 {
-		offeredZones := make([]models.ZoneDetails, len(fed.Status.ZoneDetails))
-		for i, zd := range fed.Status.ZoneDetails {
-			offeredZones[i] = models.ZoneDetails{
-				ZoneId:           zd.ZoneId,
-				Geolocation:      &zd.Geolocation,
-				GeographyDetails: zd.GeographyDetails,
-			}
-		}
-	}
 	var partnerMobileNetCodes *models.MobileNetworkIds
 	if fed.Status.MobileNetworkIds != nil {
 		partnerMobileNetCodes = &models.MobileNetworkIds{
@@ -828,14 +852,15 @@ func (r *FederationReconciler) UpdateFederationDetailsStatus(ctx context.Context
 	callbackBody := opgmodels.PartnerDetailsCallbackJSONRequestBody{
 		EdgeDiscoveryServiceEndPoint: edgeDiscoveryServiceEndPoint,
 		LcmServiceEndPoint:           lcmServiceEndPoint,
-		OfferedAvailabilityZones:     &offeredZones,
-		PartnerOPMobileNetworkCodes:  partnerMobileNetCodes,
-		FederationExpiryDate:         fed.Status.FederationExpiryDate.Time,
-		FederationRenewalDate:        fed.Status.FederationRenewalDate.Time,
-		PartnerOPCountryCode:         &fed.Status.PartnerOPCountryCode,
-		PartnerOPFederationId:        &fed.Status.PartnerOPFederationId,
-		PartnerOPFixedNetworkCodes:   &fed.Status.FixedNetworkIds,
-		PlatformCaps:                 fed.Status.PlatformCaps,
+		// built in a shadowed variable before: the callback always carried an empty list
+		OfferedAvailabilityZones:    zones.ToAPI(fed.Status.ZoneDetails),
+		PartnerOPMobileNetworkCodes: partnerMobileNetCodes,
+		FederationExpiryDate:        fed.Status.FederationExpiryDate.Time,
+		FederationRenewalDate:       fed.Status.FederationRenewalDate.Time,
+		PartnerOPCountryCode:        &fed.Status.PartnerOPCountryCode,
+		PartnerOPFederationId:       &fed.Status.PartnerOPFederationId,
+		PartnerOPFixedNetworkCodes:  &fed.Status.FixedNetworkIds,
+		PlatformCaps:                fed.Status.PlatformCaps,
 	}
 	log.Info(">>> [Federation][REST] Callback body", "body", callbackBody)
 	// Get callback client (pointing to Guest's callback URL via Federation.spec.partner.statusLink)

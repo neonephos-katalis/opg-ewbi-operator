@@ -14,6 +14,7 @@ import (
 	"github.com/neonephos-katalis/opg-ewbi-operator/pkg/deployment"
 	"github.com/neonephos-katalis/opg-ewbi-operator/pkg/metastore"
 	"github.com/neonephos-katalis/opg-ewbi-operator/pkg/uuid"
+	"github.com/neonephos-katalis/opg-ewbi-operator/pkg/zones"
 )
 
 var _ server.ServerInterface = &handler{}
@@ -97,14 +98,6 @@ func (h *handler) CreateFederation(c echo.Context) error {
 	}
 	federationContextId := uuid.CreateFederationContextId(fed.Spec.FederationData.OrigOPFederationId, fed.Spec.FederationData.InitialDate, fed.Spec.FederationData.OrigOPCountryCode)
 
-	offeredZones := make([]models.ZoneDetails, len(fed.Status.ZoneDetails))
-	for i, zd := range fed.Status.ZoneDetails {
-		offeredZones[i] = models.ZoneDetails{
-			ZoneId:           zd.ZoneId,
-			Geolocation:      &zd.Geolocation,
-			GeographyDetails: zd.GeographyDetails,
-		}
-	}
 	var partnerMobileNetCodes *models.MobileNetworkIds
 	if fed.Status.MobileNetworkIds != nil {
 		partnerMobileNetCodes = &models.MobileNetworkIds{
@@ -112,11 +105,18 @@ func (h *handler) CreateFederation(c echo.Context) error {
 			Mncs: &fed.Status.MobileNetworkIds.Mncs,
 		}
 	}
+	// The controller sets the validity window from the creation of the CR, right after this
+	// call: compute the same dates here, so that the guest gets them in the response.
+	if fed.Status.FederationExpiryDate.IsZero() && !fed.CreationTimestamp.IsZero() {
+		fed.SetValidity(fed.CreationTimestamp.Time)
+	}
 	c.Response().Header().Set("Location", h.apiRoot+"/operatorplatform/federation/v1/partner/"+federationContextId)
 	response := models.FederationResponseData{
-		FederationContextId:      &federationContextId,
-		OfferedAvailabilityZones: &offeredZones,
-		PlatformCaps:             fed.Status.PlatformCaps,
+		FederationContextId: &federationContextId,
+		// Zones already offered on the HOST federation (omitted when none: minItems 1).
+		// Zones added later reach the guest through the ZONES/ADD partnerStatusLink callback.
+		OfferedAvailabilityZones: zones.ToAPI(fed.Status.ZoneDetails),
+		PlatformCaps:             platformCaps(fed.Status.PlatformCaps),
 		PartnerOPFederationId:    &fed.Status.PartnerOPFederationId,
 		PartnerOPCountryCode:     &fed.Status.PartnerOPCountryCode,
 
@@ -182,17 +182,6 @@ func (h *handler) PartnerDetails(c echo.Context, federationContextId models.Fede
 		return sendErrorResponseFromError(c, err)
 	}
 
-	var offeredZones []models.ZoneDetails
-	if len(k8sFed.Status.ZoneDetails) > 0 {
-		offeredZones := make([]models.ZoneDetails, len(k8sFed.Status.ZoneDetails))
-		for i, zd := range k8sFed.Status.ZoneDetails {
-			offeredZones[i] = models.ZoneDetails{
-				ZoneId:           zd.ZoneId,
-				Geolocation:      &zd.Geolocation,
-				GeographyDetails: zd.GeographyDetails,
-			}
-		}
-	}
 	var partnerMobileNetCodes *models.MobileNetworkIds
 	if k8sFed.Status.MobileNetworkIds != nil {
 		partnerMobileNetCodes = &models.MobileNetworkIds{
@@ -228,8 +217,9 @@ func (h *handler) PartnerDetails(c echo.Context, federationContextId models.Fede
 		PartnerOPFederationId:        &k8sFed.Status.PartnerOPFederationId,
 		PartnerOPFixedNetworkCodes:   &k8sFed.Status.FixedNetworkIds,
 		PartnerOPMobileNetworkCodes:  partnerMobileNetCodes,
-		OfferedAvailabilityZones:     &offeredZones,
-		PlatformCaps:                 k8sFed.Status.PlatformCaps,
+		// the zones used to be built in a shadowed variable: the response always had none
+		OfferedAvailabilityZones: zones.ToAPI(k8sFed.Status.ZoneDetails),
+		PlatformCaps:             platformCaps(k8sFed.Status.PlatformCaps),
 	}
 
 	return c.JSON(http.StatusOK, response)
@@ -382,6 +372,21 @@ func (h *handler) DeleteFederationDetails(c echo.Context, federationContextId mo
 	return c.JSON(http.StatusOK, nil)
 }
 
+// API used by the Originating OP to renew the existing federation.
+// (POST /{federationContextId}/renew)
+func (h *handler) RenewFederation(c echo.Context, federationContextId models.FederationContextId) error {
+	fed, err := h.metaStoreClient.RenewFederation(h.getRequestContextFunc(c), federationContextId)
+	if err != nil {
+		return sendErrorResponseFromError(c, err)
+	}
+	fcid := fed.Status.FederationContextId
+	return c.JSON(http.StatusOK, server.RenewFederation200JSONResponse{
+		FederationContextId:   &fcid,
+		FederationExpiryDate:  fed.Status.FederationExpiryDate.Time,
+		FederationRenewalDate: fed.Status.FederationRenewalDate.Time,
+	})
+}
+
 // Retrieves details about the federation context with the partner OP. The response shall provide info about the zones offered by the partner, partner OP network codes, information about edge discovery and LCM service etc.
 // (GET /{federationContextId}/partner)
 func (h *handler) GetFederationDetails(c echo.Context, federationContextId models.FederationContextId) error {
@@ -393,12 +398,11 @@ func (h *handler) GetFederationDetails(c echo.Context, federationContextId model
 	}
 
 	response := server.GetFederationDetails200JSONResponse{
-		AllowedFixedNetworkIds: fed.OrigOPFixedNetworkCodes,
-		AllowedMobileNetworkIds: &models.MobileNetworkIds{
-			Mcc:  fed.OrigOPMobileNetworkCodes.Mcc,
-			Mncs: fed.OrigOPMobileNetworkCodes.Mncs,
-		},
-		OfferedAvailabilityZones: fed.OfferedAvailabilityZones,
+		AllowedFixedNetworkIds:  fed.OrigOPFixedNetworkCodes,
+		AllowedMobileNetworkIds: fed.OrigOPMobileNetworkCodes, // optional: nil when the guest sent none
+	}
+	if fed.OfferedAvailabilityZones != nil && len(*fed.OfferedAvailabilityZones) > 0 { // minItems 1
+		response.OfferedAvailabilityZones = fed.OfferedAvailabilityZones
 	}
 
 	return c.JSON(http.StatusOK, response)
@@ -423,16 +427,16 @@ func (h *handler) ZoneSubscribe(c echo.Context, federationContextId models.Feder
 		return sendErrorResponseFromError(c, err)
 	}
 
-	existingAvailabilityZones := make(map[string]struct{}, len(*fed.OfferedAvailabilityZones))
-	for _, az := range *fed.OfferedAvailabilityZones {
-		existingAvailabilityZones[az.ZoneId] = struct{}{}
+	existingAvailabilityZones := map[string]struct{}{}
+	if fed.OfferedAvailabilityZones != nil {
+		for _, az := range *fed.OfferedAvailabilityZones {
+			existingAvailabilityZones[az.ZoneId] = struct{}{}
+		}
 	}
 	for _, az := range zoneRegistrationRequest.AcceptedAvailabilityZones {
 		if _, ok := existingAvailabilityZones[az]; !ok {
-			detail := fmt.Sprintf("accepted availability zone '%s': not found", az)
-			return c.JSON(http.StatusInternalServerError, &models.ProblemDetails{
-				Detail: &detail,
-			})
+			// a zone that is not offered is a client error, not a server one
+			return sendErrorResponse(c, http.StatusNotFound, fmt.Sprintf("accepted availability zone '%s': not offered in this federation", az))
 		}
 	}
 
@@ -454,11 +458,23 @@ func (h *handler) ZoneSubscribe(c echo.Context, federationContextId models.Feder
 	return c.JSON(http.StatusOK, &resp)
 }
 
+// Originating OP informs partner OP that it will no longer access the specified zone.
+// (DELETE /{federationContextId}/zones/{zoneId})
+func (h *handler) ZoneUnsubscribe(c echo.Context, federationContextId models.FederationContextId, zoneId models.ZoneIdentifier) error {
+	if err := h.metaStoreClient.RemoveAvailabilityZone(h.getRequestContextFunc(c), federationContextId, zoneId); err != nil {
+		return sendErrorResponseFromError(c, err)
+	}
+	return c.NoContent(http.StatusOK)
+}
+
 // Retrieves details about the computation and network resources that partner OP has reserved for this zone.
 // (GET /{federationContextId}/zones/{zoneId})
 func (h *handler) GetZoneData(c echo.Context, federationContextId models.FederationContextId, params models.GetZoneDataParams) error {
 	ctx := h.getRequestContextFunc(c)
 
+	if params.ZoneId == nil { // optional query parameter: it was dereferenced unchecked (panic)
+		return sendErrorResponse(c, http.StatusBadRequest, "query parameter zoneId is required by this implementation")
+	}
 	az, err := h.metaStoreClient.GetAvailabilityZone(ctx, federationContextId, string(*params.ZoneId))
 	if err != nil {
 		return sendErrorResponseFromError(c, err)
@@ -483,4 +499,13 @@ func getRequestClientCredentials(c echo.Context) (metastore.ClientCredentials, e
 		return headerErrorResponse(headerKeyClientID)
 	}
 	return metastore.ClientCredentials{ClientID: clientID}, nil
+}
+
+// platformCaps returns the capabilities of the platform for a GSMA response: platformCaps is a
+// required array, so a federation without capabilities is answered with [] rather than null.
+func platformCaps(caps []string) models.PlatformCaps {
+	if caps == nil {
+		return models.PlatformCaps{}
+	}
+	return caps
 }
