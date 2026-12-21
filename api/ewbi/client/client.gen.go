@@ -2253,7 +2253,7 @@ func NewPartnerDetailsCallbackRequestWithBody(server string, federationCallbackI
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/%s/partnerDetailsCallbackLink'", pathParam0)
+	operationPath := fmt.Sprintf("/%s/partnerDetailsCallbackLink", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
