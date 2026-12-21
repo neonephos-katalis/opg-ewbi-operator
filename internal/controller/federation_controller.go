@@ -38,6 +38,7 @@ import (
 	"github.com/neonephos-katalis/opg-ewbi-operator/internal/rest"
 
 	"github.com/neonephos-katalis/opg-ewbi-operator/pkg/uuid"
+	"github.com/neonephos-katalis/opg-ewbi-operator/pkg/zones"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -99,6 +100,10 @@ func (r *FederationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 					return true
 				}
 				if !isGuest && !reflect.DeepEqual(oldFed.Status.UpdateDetails, newFed.Status.UpdateDetails) {
+					return true
+				}
+				// HOST: the offered zones are edited in the status; their changes are notified to the guest
+				if !isGuest && !reflect.DeepEqual(oldFed.Status.ZoneDetails, newFed.Status.ZoneDetails) {
 					return true
 				}
 				return false
@@ -281,26 +286,39 @@ func (r *FederationReconciler) Reconcile(
 		if isNewFed {
 			fed.Status.FederationContextId = uuid.CreateFederationContextId(fed.Spec.FederationData.OrigOPFederationId, fed.Spec.FederationData.InitialDate, fed.Spec.FederationData.OrigOPCountryCode)
 			fed.Labels[v1beta1.ResourceIdLabel] = "fed-" + uuid.V5(fed.Spec.FederationData.OrigOPFederationId+fed.Spec.FederationData.OrigOPCountryCode)
-			// If the federation is new, we set the initial state to "AVAILABLE" and set the expiry and renewal dates based on the initial date provided in the spec. We also set the policy label to "false" to indicate that the policy has not been created yet.
+			// New federation: AVAILABLE, with its validity window starting from the creation of the CR.
+			// The window is not computed from spec.initialDate: that date is chosen by the guest and,
+			// if it is in the past, the federation would be born already expired.
 			if fed.Status.FederationExpiryDate.IsZero() {
-				fed.Status.FederationExpiryDate = metav1.NewTime(fed.Spec.FederationData.InitialDate.Add(24 * time.Hour))
-			}
-			// If the renewal date is zero, it means that the federation does not have a specific renewal date, so we set it to 24 hours after the initial date. If the current date matches the expiry date, it means that the federation has expired, so we set the state to "LOCKED". If the expiry date is updated, it means that the federation has been renewed, so we set the state to "AVAILABLE".
-			if fed.Status.FederationRenewalDate.IsZero() {
-				fed.Status.FederationRenewalDate = metav1.NewTime(fed.Spec.FederationData.InitialDate.Add(23 * time.Hour))
+				fed.SetValidity(federationStart(&fed))
 			}
 			fed.Status.State = v1beta1.FederationStateAvailable
 		} else {
+			// A renewal request (K8s: annotation set by the guest) is handled before the expiry
+			// check, so that a LOCKED federation can be brought back to AVAILABLE.
+			if annotations[v1beta1.FederationRenewalAnnotation] == "required" {
+				fed.SetValidity(time.Now())
+				fed.Status.State = v1beta1.FederationStateAvailable
+				fed.Annotations[v1beta1.FederationRenewalAnnotation] = "not-required"
+				log.Info(">>> [Federation] Federation renewed", "name", fed.Name, "namespace", fed.Namespace, "newExpiryDate", fed.Status.FederationExpiryDate)
+			}
 			result, stop := r.federationExpiry(&fed)
+			// If isRest is true, the host sends a CALLBACK to the GUEST when the federation state
+			// changes (e.g. AVAILABLE -> LOCKED), so that the guest does not keep using it.
+			if isRest && fed.Status.State != originalFed.Status.State {
+				log.Info(">>> [Federation][REST] Execution CALLBACK OPERATION via OPG EWBI API", "name", fed.Name, "namespace", fed.Namespace, "state", fed.Status.State)
+				if err := extClient.UpdateFederationStatus(ctx, &fed); err != nil {
+					// do not fail the reconcile (it would set the state to FAILED): the state is saved anyway
+					log.Error(err, ">>> [Federation][REST] Error during CALLBACK OPERATION via OPG EWBI API.", "name", fed.Name, "namespace", fed.Namespace)
+				}
+			}
 			if stop {
 				return result, nil
 			}
-			// If isRest is true, the host send a CALLBACK to the GUEST to update the federation status via OPG EWBI API
-			if isRest {
-				log.Info(">>> [Federation][REST] Execution CALLBACK OPERATION via OPG EWBI API", "name", fed.Name, "namespace", fed.Namespace)
-				if err := extClient.UpdateFederationStatus(ctx, &fed); err != nil {
-					log.Error(err, ">>> [Federation][REST] Error during CALLBACK OPERATION via OPG EWBI API.", "name", fed.Name, "namespace", fed.Namespace)
-					return ctrl.Result{}, err
+			if isRest && !r.notifyZones(ctx, &fed, extClient) {
+				// the guest did not accept the notification: retry later, without failing the federation
+				if result.RequeueAfter == 0 || result.RequeueAfter > zoneNotifyRetry {
+					result.RequeueAfter = zoneNotifyRetry
 				}
 			}
 			if err := r.hostFederationActions(ctx, &fed, isRest, extClient, annotations); err != nil {
@@ -331,7 +349,11 @@ func (r *FederationReconciler) Reconcile(
 					}
 					fed.Annotations[v1beta1.FederationWatcherAnnotation] = "stopped"
 				}
-				return ctrl.Result{}, nil
+				// A LOCKED federation can only be renewed: go on to guestFederationActions when a
+				// renewal is requested, otherwise the request would never be sent to the host.
+				if fed.Annotations[v1beta1.FederationRenewalAnnotation] != "required" {
+					return ctrl.Result{}, nil
+				}
 			case v1beta1.FederationStateAvailable:
 				log.Info(">>> [Federation] Federation is AVAILABLE.", "name", fed.Name, "namespace", fed.Namespace)
 				if isRest {
@@ -362,9 +384,43 @@ func (r *FederationReconciler) Reconcile(
 				}
 				log.Info(">>> [Federation] Current state", "name", fed.Name, "namespace", fed.Namespace, "state", fed.Status.State)
 			}
+			renewalRequested := annotations[v1beta1.FederationRenewalAnnotation] == "required" // read before guestFederationActions resets it
 			if err := r.guestFederationActions(ctx, &fed, isRest, extClient, annotations); err != nil {
 				return ctrl.Result{}, err
 			}
+			// K8s: after a renewal request the guest is NOT_AVAILABLE until it reads the new state
+			// of the host federation (default case above). The remote watchers may be stopped
+			// (LOCKED federation), so come back to read it.
+			if !isRest && renewalRequested {
+				return ctrl.Result{RequeueAfter: guestRenewalSyncInterval}, nil
+			}
+		}
+		if isRest {
+			return r.guestRenewal(ctx, &fed, extClient)
+		}
+	}
+	return ctrl.Result{}, nil
+}
+
+// guestRenewal keeps a REST GUEST federation alive: when the renewal date received from the
+// host is reached it sends the GSMA RenewFederation request, otherwise it requeues for that
+// date. Without it the host locks the federation as soon as it expires.
+func (r *FederationReconciler) guestRenewal(ctx context.Context, fed *v1beta1.Federation, extClient ExternalFederationClient) (ctrl.Result, error) {
+	log := ctrl.Log
+	if fed.Status.State != v1beta1.FederationStateAvailable || fed.Status.FederationRenewalDate.IsZero() {
+		return ctrl.Result{}, nil
+	}
+	if until := time.Until(fed.Status.FederationRenewalDate.Time); until > 0 {
+		return ctrl.Result{RequeueAfter: until + time.Second}, nil
+	}
+	log.Info(">>> [Federation][REST] Renewal date reached, renewing the federation", "name", fed.Name, "namespace", fed.Namespace, "renewalDate", fed.Status.FederationRenewalDate)
+	if err := extClient.RenewalFederation(ctx, fed); err != nil {
+		log.Error(err, ">>> [Federation][REST] Error renewing the federation", "name", fed.Name, "namespace", fed.Namespace)
+		return ctrl.Result{}, err
+	}
+	if fed.Status.State == v1beta1.FederationStateAvailable && !fed.Status.FederationRenewalDate.IsZero() {
+		if until := time.Until(fed.Status.FederationRenewalDate.Time); until > 0 {
+			return ctrl.Result{RequeueAfter: until + time.Second}, nil
 		}
 	}
 	return ctrl.Result{}, nil
@@ -424,7 +480,11 @@ func (r *FederationReconciler) guestFederationActions(ctx context.Context, fed *
 				log.Error(err, ">>> [Federation][K8s] Error (Renewal Federation).", "name", fed.Name, "namespace", fed.Namespace)
 				return err
 			}
-			fed.Status.State = v1beta1.FederationStateNotAvailable
+			// K8s: the new state comes later from the host through the watcher.
+			// REST: RenewalFederation has already set the state from the host's answer, keep it.
+			if !isRest {
+				fed.Status.State = v1beta1.FederationStateNotAvailable
+			}
 			fed.Annotations[v1beta1.FederationRenewalAnnotation] = "not-required"
 		}
 	}
@@ -509,67 +569,91 @@ func (r *FederationReconciler) hostFederationActions(ctx context.Context, fed *v
 	return nil
 }
 
-func (r *FederationReconciler) federationExpiry(fed *v1beta1.Federation) (ctrl.Result, bool) {
-	// Before the operation, check if the federation becaome Locked,
-	// For REST: set the state to LOCKED, send the callback to UPDATE the federation in the GUEST, and stop the future CALLBACKs
-	// For K8s, set the state to LOCKED, the GUEST via WATCHER will be notified and will stop the future WATCHING
+// guestRenewalSyncInterval is how long a K8s guest waits, after a renewal request, before reading
+// the new state of the host federation.
+const guestRenewalSyncInterval = 5 * time.Second
+
+// zoneNotifyRetry is how long the host waits before notifying again zone changes refused by the guest.
+const zoneNotifyRetry = 30 * time.Second
+
+// ZoneNotifier is implemented by the REST client: it sends the zone changes of a HOST
+// federation to the guest (GSMA partnerStatusLink, ZONES/ADD, REMOVE and STATUS).
+type ZoneNotifier interface {
+	NotifyZones(ctx context.Context, fed *v1beta1.Federation, changes zones.Changes) error
+}
+
+// notifyZones (HOST, REST) sends to the guest the zones added, removed or whose status changed
+// since the last notification, recorded in the FederationNotifiedZonesAnnotation. It returns
+// false when the guest did not accept the notification (to be retried).
+func (r *FederationReconciler) notifyZones(ctx context.Context, fed *v1beta1.Federation, extClient ExternalFederationClient) bool {
 	log := ctrl.Log
-	var result ctrl.Result
+	notifier, ok := extClient.(ZoneNotifier)
+	if !ok {
+		return true
+	}
+	changes := zones.Diff(zones.Decode(fed.Annotations[v1beta1.FederationNotifiedZonesAnnotation]), fed.Status.ZoneDetails)
+	if changes.Empty() {
+		return true
+	}
+	if err := notifier.NotifyZones(ctx, fed, changes); err != nil {
+		log.Error(err, ">>> [Federation][REST] Error notifying the zones to the guest, will retry", "name", fed.Name, "namespace", fed.Namespace)
+		return false
+	}
+	fed.Annotations[v1beta1.FederationNotifiedZonesAnnotation] = zones.Take(fed.Status.ZoneDetails).Encode()
+	return true
+}
+
+// federationStart is the beginning of the validity window of a new HOST federation:
+// the creation time of the CR (stable across reconciles), or now if it is not set.
+func federationStart(fed *v1beta1.Federation) time.Time {
+	if !fed.CreationTimestamp.IsZero() {
+		return fed.CreationTimestamp.Time
+	}
+	return time.Now()
+}
+
+// federationExpiry handles the validity window of a HOST federation.
+//   - At the renewal date the expiry is extended once by FederationValidity (automatic renewal).
+//   - At the expiry date the federation becomes LOCKED (the dates are kept, so that the
+//     guest and the operators can still see when it expired).
+//   - Otherwise it requeues for the next of the two dates.
+//
+// It returns stop=true when the federation is LOCKED: no further action must be taken on it.
+func (r *FederationReconciler) federationExpiry(fed *v1beta1.Federation) (ctrl.Result, bool) {
+	log := ctrl.Log
 	now := time.Now()
-	var requeueAfter time.Duration
-	needsStatusUpdate := false
+	expiry := fed.Status.FederationExpiryDate
+	renewal := fed.Status.FederationRenewalDate
 
-	// Check if the federation has an expiry date set and if the current time is after that date.
-	if !fed.Status.FederationExpiryDate.IsZero() {
-		if now.After(fed.Status.FederationExpiryDate.Time) {
-			fed.Status.State = v1beta1.FederationStateLocked
-			needsStatusUpdate = true
-		} else if now.Before(fed.Status.FederationExpiryDate.Time) {
-			timeUntilExpiry := fed.Status.FederationExpiryDate.Sub(now)
-			if requeueAfter == 0 || timeUntilExpiry < requeueAfter {
-				requeueAfter = timeUntilExpiry
-			}
-		}
+	// One-time automatic renewal, applied before the expiry check so that it is not lost
+	// when the reconcile happens after both dates.
+	if !renewal.IsZero() && !now.Before(renewal.Time) {
+		expiry = metav1.NewTime(renewal.Add(v1beta1.FederationValidity))
+		renewal = metav1.Time{}
+		fed.Status.FederationExpiryDate = expiry
+		fed.Status.FederationRenewalDate = renewal
+		log.Info(">>> [Federation] Automatic renewal, expiry date extended. ONLY ONE TIME", "name", fed.Name, "namespace", fed.Namespace, "newExpiryDate", expiry)
 	}
 
-	// Check if the federation has a renewal date set and if the current time is after that date.
-	// If so, we update the expiry date to be 24 hours after the renewal date and reset the renewal date.
-	// If the current time is before the renewal date, we calculate the time until renewal and set the requeueAfter duration accordingly.
-	if !fed.Status.FederationRenewalDate.IsZero() {
-		if now.After(fed.Status.FederationRenewalDate.Time) {
-			fed.Status.FederationExpiryDate = metav1.NewTime(fed.Status.FederationRenewalDate.Time.Add(24 * time.Hour))
-			fed.Status.FederationRenewalDate = metav1.Time{}
-			log.Info(">>> [Federation] Federation has been renewed, updating expiry date. ONLY ONE TIME ", "name", fed.Name, "namespace", fed.Namespace, "newExpiryDate", fed.Status.FederationExpiryDate)
-		} else if now.Before(fed.Status.FederationRenewalDate.Time) {
-			timeUntilRenewal := fed.Status.FederationRenewalDate.Time.Sub(now)
-			if requeueAfter == 0 || timeUntilRenewal < requeueAfter {
-				requeueAfter = timeUntilRenewal
-			}
-		}
+	if fed.Status.State == v1beta1.FederationStateLocked {
+		return ctrl.Result{}, true
 	}
 
-	// If the federation has expired and there is no renewal date set, we lock the federation and clear the expiry date.
-	//  This ensures that the federation cannot be used until it is renewed.
-	if fed.Status.FederationRenewalDate.IsZero() && now.After(fed.Status.FederationExpiryDate.Time) {
+	if !expiry.IsZero() && !now.Before(expiry.Time) {
 		fed.Status.State = v1beta1.FederationStateLocked
-		fed.Status.FederationExpiryDate = metav1.Time{}
-		return ctrl.Result{}, true // <-- Stop Reconcile
+		log.Info(">>> [Federation] Federation expired, state set to LOCKED", "name", fed.Name, "namespace", fed.Namespace, "expiryDate", expiry)
+		return ctrl.Result{}, true
 	}
 
-	if needsStatusUpdate {
-		return ctrl.Result{}, true // <-- Stop Reconcile
+	// Requeue at the next date (renewal or expiry)
+	next := expiry.Time
+	if !renewal.IsZero() && (next.IsZero() || renewal.Before(&expiry)) {
+		next = renewal.Time
 	}
-
-	// Set the requeueAfter duration to ensure the next reconciliation happens after the calculated time
-	if requeueAfter > 0 {
-		requeueAfter += time.Second
-		result.RequeueAfter = requeueAfter
-		log.Info(">>> [Federation] Check Federation Expiry Data", "requeueAfter", requeueAfter)
+	if next.IsZero() {
+		return ctrl.Result{}, false
 	}
-
-	// Other checks and actions can be added here as needed
-	if !fed.Status.FederationExpiryDate.IsZero() && fed.Status.FederationExpiryDate.Time.Before(now) {
-		fed.Status.State = v1beta1.FederationStateLocked
-	}
-	return result, false
+	requeueAfter := next.Sub(now) + time.Second
+	log.Info(">>> [Federation] Check Federation Expiry Data", "requeueAfter", requeueAfter)
+	return ctrl.Result{RequeueAfter: requeueAfter}, false
 }

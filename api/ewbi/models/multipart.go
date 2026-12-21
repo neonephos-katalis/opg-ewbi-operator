@@ -37,8 +37,14 @@ func NewUploadArtefactMultipartBody(c echo.Context) (*UploadArtefactMultipartBod
 
 	// Optional parameters
 	// ArtefactFile *openapi_types.File `json:"artefactFile,omitempty"`
-	// ArtefactFileFormat *UploadArtefactMultipartBodyArtefactFileFormat `json:"artefactFileFormat,omitempty"`
-	// RepoType:            (UploadArtefactMultipartBodyRepoType)(form.Value["repoType"][0]),
+	if vals, ok := form.Value["repoType"]; ok && len(vals) > 0 && vals[0] != "" {
+		repoType := RepoType(vals[0])
+		body.RepoType = &repoType
+	}
+	if vals, ok := form.Value["artefactFileFormat"]; ok && len(vals) > 0 && vals[0] != "" {
+		fileFormat := ArtefactFileFormat(vals[0])
+		body.ArtefactFileFormat = &fileFormat
+	}
 
 	if vals, ok := form.Value["artefactFileName"]; ok && len(vals) > 0 {
 		body.ArtefactFileName = &vals[0]

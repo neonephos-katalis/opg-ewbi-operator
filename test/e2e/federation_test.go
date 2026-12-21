@@ -43,6 +43,7 @@ func runFederationStage(t *testing.T, tc *testContext, partneropClient, originat
 	)
 	partneropFed := found.(*opv1beta1.Federation)
 	t.Logf("Found partnerop Federation %q.", partneropFed.Name)
+	tc.hostFederation = client.ObjectKeyFromObject(partneropFed)
 
 	expiry := metav1.NewTime(time.Now().UTC().AddDate(0, 1, 0))
 

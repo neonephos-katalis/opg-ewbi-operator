@@ -43,7 +43,7 @@ func (c *k8sClient) searchImage(ctx context.Context, federationContextId string,
 		return nil, err
 	}
 	if len(imageList.Items) == 0 {
-		return nil, errors.Errorf("Image not found for federationContextId: %s and imageId: %s and role: %s and namespace: %s", federationContextId, imageId, role, c.getNamespace())
+		return nil, errors.Wrapf(ErrNotFound, "Image not found for federationContextId: %s and imageId: %s and role: %s and namespace: %s", federationContextId, imageId, role, c.getNamespace())
 	}
 	for i := range imageList.Items {
 		image := imageList.Items[i]
@@ -51,7 +51,7 @@ func (c *k8sClient) searchImage(ctx context.Context, federationContextId string,
 			return &image, nil
 		}
 	}
-	return nil, errors.Errorf("Image not found for federationContextId: %s and imageId: %s and role: %s and namespace: %s", federationContextId, imageId, role, c.getNamespace())
+	return nil, errors.Wrapf(ErrNotFound, "Image not found for federationContextId: %s and imageId: %s and role: %s and namespace: %s", federationContextId, imageId, role, c.getNamespace())
 }
 
 func (c *k8sClient) UploadImage(ctx context.Context, image *UploadImage) (*v1beta1.Image, error) {

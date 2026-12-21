@@ -330,6 +330,14 @@ jobs:
           ./test/e2e/scripts/check-install-mode.sh placement originatingop "^${GUEST_RESOURCES_NS}\$"
           ./test/e2e/scripts/check-install-mode.sh placement partnerop     "${HOST_RESOURCES_NS_REGEX}"
 
+      - name: Delete everything while the federation is LOCKED (deletions must reach the partnerop)
+        env:
+          E2E_CLUSTER_WIDE: ${{ env.CLUSTER_WIDE }}
+          E2E_ORIGINATINGOP_NAMESPACE: ${{ env.GUEST_RESOURCES_NS }}
+        run: |
+          set -o pipefail
+          go test ./test/e2e/... -v -count=1 -run TestRestFederationCleanupWhileLocked -timeout 15m 2>&1 | tee /tmp/e2e-rest-cleanup.log
+
       - name: Test summary
         if: always()
         run: |

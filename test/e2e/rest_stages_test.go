@@ -13,7 +13,7 @@ import (
 )
 
 // restDefaultZoneID is the zone used by ApplicationOnboarding / ApplicationDeployment on the
-// REST path: zones are not registered over REST, so the zone id is only carried in the specs.
+// REST path: stage 02 offers it on the partnerop Federation and subscribes to it.
 const restDefaultZoneID = "2a8fffaf-50de-4f93-8c6f-05f1c84b5a5f"
 
 // restClusterWideNamespacePrefix is the prefix of the namespace where a cluster-wide partnerop API
@@ -58,6 +58,7 @@ func runRestFederationStage(t *testing.T, tc *testContext, rc *restContext, part
 		5*time.Minute,
 	)
 	partneropFed := found.(*opv1beta1.Federation)
+	tc.hostFederation = client.ObjectKeyFromObject(partneropFed)
 	t.Logf("Found partnerop Federation %s/%s created by the partnerop API (technologyType=%s).",
 		partneropFed.Namespace, partneropFed.Name, partneropFed.Spec.FederationData.TechnologyType)
 

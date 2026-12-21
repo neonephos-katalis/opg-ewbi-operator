@@ -149,11 +149,6 @@ func (r *ConsumptionMonitoringReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, err
 	}
 
-	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only)
-	if !CheckFederationState(fed, isRest, "RCM", rcm.Name, rcm.Namespace) {
-		return ctrl.Result{}, nil
-	}
-
 	// Handle deletion of the ConsumptionMonitoring resource
 	if !rcm.GetDeletionTimestamp().IsZero() {
 		if isGuest {
@@ -165,6 +160,13 @@ func (r *ConsumptionMonitoringReconciler) Reconcile(ctx context.Context, req ctr
 		if controllerutil.RemoveFinalizer(&rcm, v1beta1.ConsumptionMonitoringFinalizer) {
 			log.Info(">>> [RCM] Removed basic finalizer for ConsumptionMonitoring, exiting...", "name", rcm.Name, "namespace", rcm.Namespace)
 		}
+		return ctrl.Result{}, nil
+	}
+
+	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only).
+	// Done after the deletion handling: a LOCKED federation must still allow its resources to be cleaned up,
+	// otherwise their finalizer is never removed and they stay in Terminating forever.
+	if !CheckFederationState(fed, isRest, "RCM", rcm.Name, rcm.Namespace) {
 		return ctrl.Result{}, nil
 	}
 

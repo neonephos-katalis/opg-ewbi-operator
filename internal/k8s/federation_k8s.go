@@ -223,7 +223,10 @@ func (r *FederationReconciler) UpdateFederationStatus(ctx context.Context, fed *
 		return err
 	}
 	if len(fedHost.Status.ZoneDetails) != 0 {
-		if CompareSameAZs(fed.Status.ZoneDetails, fedHost.Status.ZoneDetails) && fed.Status.State == v1beta1.FederationStateAvailable {
+		// Nothing to sync only if the host state is also the same: without this check a host
+		// federation that became LOCKED (expired) was never seen by an AVAILABLE guest.
+		if CompareSameAZs(fed.Status.ZoneDetails, fedHost.Status.ZoneDetails) &&
+			fed.Status.State == v1beta1.FederationStateAvailable && fedHost.Status.State == fed.Status.State {
 			return nil
 		}
 	}

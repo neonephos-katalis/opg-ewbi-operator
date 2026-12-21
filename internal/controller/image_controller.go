@@ -153,11 +153,6 @@ func (r *ImageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res 
 		return ctrl.Result{}, err
 	}
 
-	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only)
-	if !CheckFederationState(fed, isRest, "Image", image.Name, image.Namespace) {
-		return ctrl.Result{}, nil
-	}
-
 	// Handle deletion of the image resource
 	if !image.GetDeletionTimestamp().IsZero() {
 		if isGuest {
@@ -178,6 +173,13 @@ func (r *ImageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res 
 		if controllerutil.RemoveFinalizer(&image, v1beta1.ImageFinalizer) {
 			log.Info(">>> [Image] Removed basic finalizer for Image, exiting...", "name", image.Name, "namespace", image.Namespace)
 		}
+		return ctrl.Result{}, nil
+	}
+
+	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only).
+	// Done after the deletion handling: a LOCKED federation must still allow its resources to be cleaned up,
+	// otherwise their finalizer is never removed and they stay in Terminating forever.
+	if !CheckFederationState(fed, isRest, "Image", image.Name, image.Namespace) {
 		return ctrl.Result{}, nil
 	}
 
@@ -212,6 +214,16 @@ func (r *ImageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res 
 		return ctrl.Result{}, nil
 	} else {
 		// Guest IMAGE handling
+		// The id label is written together with the create sent to the partner. A reconcile that
+		// sees the label but still an empty state runs before the status patch of the reconcile
+		// that sent it (the label patch triggers it): do not send the create a second time.
+		// REST only: there a second create is a second POST, answered 409. In K8s mode the create
+		// is an idempotent apply, and the state is copied from the HOST resource, which is empty
+		// until the host operator reconciles it: the guest must keep applying until it is set.
+		if isRest && isNewImage && image.Labels[v1beta1.ResourceIdLabel] != "" {
+			log.Info(">>> [Image] Create already sent to the partner, waiting for its status.", "name", image.Name, "namespace", image.Namespace)
+			return ctrl.Result{}, nil
+		}
 		if isNewImage {
 			image.Status.State = v1beta1.ImageStatePending
 			image.Labels[v1beta1.ResourceIdLabel] = "image-" + uuid.V5(image.Spec.ImageId+image.Spec.FederationContextId)

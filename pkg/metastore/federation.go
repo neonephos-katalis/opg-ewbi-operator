@@ -2,11 +2,12 @@ package metastore
 
 import (
 	"context"
-	"reflect"
+	"time"
 
 	"github.com/neonephos-katalis/opg-ewbi-operator/api/ewbi/models"
 	v1beta1 "github.com/neonephos-katalis/opg-ewbi-operator/api/operator/v1beta1"
 	"github.com/neonephos-katalis/opg-ewbi-operator/pkg/uuid"
+	"github.com/neonephos-katalis/opg-ewbi-operator/pkg/zones"
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -35,7 +36,7 @@ func (c *k8sClient) searchFederation(ctx context.Context, federationContextId st
 		return nil, err
 	}
 	if len(fedList.Items) == 0 {
-		return nil, errors.Errorf("Federation not found for federationContextId: %s and role: %s", federationContextId, role)
+		return nil, errors.Wrapf(ErrNotFound, "Federation not found for federationContextId: %s and role: %s", federationContextId, role)
 	}
 	for i := range fedList.Items {
 		fed := fedList.Items[i]
@@ -43,7 +44,7 @@ func (c *k8sClient) searchFederation(ctx context.Context, federationContextId st
 			return &fed, nil
 		}
 	}
-	return nil, errors.Errorf("Federation not found for federationContextId: %s and role: %s", federationContextId, role)
+	return nil, errors.Wrapf(ErrNotFound, "Federation not found for federationContextId: %s and role: %s", federationContextId, role)
 }
 
 func (c *k8sClient) CreateFederation(ctx context.Context, fed *Federation) (*v1beta1.Federation, error) {
@@ -107,16 +108,28 @@ func (c *k8sClient) GetFederation(ctx context.Context, federationContextID strin
 		}
 	}
 
+	// restOptions is optional in the CRD: a HOST federation without it must not panic.
+	var partnerStatusLink string
+	if fed.Spec.FederationData.RestOptions != nil {
+		partnerStatusLink = fed.Spec.FederationData.RestOptions.PartnerStatusLink
+	}
+
+	// The guest's mobile network codes are optional: a HOST federation without them must not panic.
+	var mobileNetworkCodes *models.MobileNetworkIds
+	if fed.Spec.MobileNetworkIds != nil {
+		mobileNetworkCodes = &models.MobileNetworkIds{
+			Mcc:  &fed.Spec.MobileNetworkIds.Mcc,
+			Mncs: &fed.Spec.MobileNetworkIds.Mncs,
+		}
+	}
+
 	return &Federation{
 		FederationRequestData: &models.FederationRequestData{
-			InitialDate:             fed.Spec.FederationData.InitialDate.Time,
-			OrigOPCountryCode:       &fed.Spec.FederationData.OrigOPCountryCode,
-			OrigOPFixedNetworkCodes: &fed.Spec.FixedNetworkIds,
-			OrigOPMobileNetworkCodes: &models.MobileNetworkIds{
-				Mcc:  &fed.Spec.MobileNetworkIds.Mcc,
-				Mncs: &fed.Spec.MobileNetworkIds.Mncs,
-			},
-			PartnerStatusLink: fed.Spec.FederationData.RestOptions.PartnerStatusLink,
+			InitialDate:              fed.Spec.FederationData.InitialDate.Time,
+			OrigOPCountryCode:        &fed.Spec.FederationData.OrigOPCountryCode,
+			OrigOPFixedNetworkCodes:  &fed.Spec.FixedNetworkIds,
+			OrigOPMobileNetworkCodes: mobileNetworkCodes,
+			PartnerStatusLink:        partnerStatusLink,
 		},
 		OfferedAvailabilityZones: &offeredZones,
 	}, nil
@@ -135,49 +148,8 @@ func (c *k8sClient) UpdateFederationStatus(ctx context.Context, federationCallba
 		return err
 	}
 	originalFed := fed.DeepCopy()
-	zones := fed.Status.ZoneDetails
+	fed.Status.ZoneDetails = applyZoneUpdates(fed.Status.ZoneDetails, updates)
 
-	if updates.ZoneStatus != nil {
-		// Creiamo una mappa per una ricerca più veloce e pulita
-		statusMap := make(map[string]string)
-		for _, uz := range *updates.ZoneStatus {
-			statusMap[uz.ZoneId] = string(uz.Status)
-		}
-
-		// Iteriamo con l'indice (i) per modificare direttamente l'elemento nell'array
-		for i, z := range zones {
-			if newStatus, exists := statusMap[z.ZoneId]; exists {
-				zones[i].Status = newStatus
-			}
-		}
-	}
-	if updates.RemoveZones != nil {
-		// Creiamo una mappa degli ID da rimuovere per comodità
-		toRemove := make(map[string]bool)
-		for _, rz := range *updates.RemoveZones {
-			toRemove[rz] = true // Assumo che rz abbia un campo ZoneId o sia esso stesso l'ID
-		}
-
-		var filteredZones []v1beta1.ZoneDetails
-		for _, z := range zones {
-			if !toRemove[z.ZoneId] {
-				filteredZones = append(filteredZones, z) // Teniamo solo quelle non rimosse
-			}
-		}
-		zones = filteredZones
-	}
-
-	if updates.AddZones != nil {
-		for _, az := range *updates.AddZones {
-			// Aggiungiamo le nuove zone
-			zones = append(zones, v1beta1.ZoneDetails{
-				ZoneId:           az.ZoneId,
-				Geolocation:      *az.Geolocation,
-				GeographyDetails: az.GeographyDetails,
-				Status:           string(v1beta1.ZoneStateNotAvailable),
-			})
-		}
-	}
 	removeFromSlice := func(slice []string, toRemove []string) []string {
 		removeMap := make(map[string]bool)
 		for _, val := range toRemove {
@@ -191,8 +163,7 @@ func (c *k8sClient) UpdateFederationStatus(ctx context.Context, federationCallba
 		}
 		return result
 	}
-	fed.Status.ZoneDetails = zones
-	if updates.RemoveMobileNetworkIds != nil {
+	if updates.RemoveMobileNetworkIds != nil && fed.Status.MobileNetworkIds != nil {
 		if updates.RemoveMobileNetworkIds.Mcc != nil {
 			if fed.Status.MobileNetworkIds.Mcc == *updates.RemoveMobileNetworkIds.Mcc {
 				fed.Status.MobileNetworkIds.Mcc = ""
@@ -204,7 +175,8 @@ func (c *k8sClient) UpdateFederationStatus(ctx context.Context, federationCallba
 	}
 
 	if updates.AddMobileNetworkIds != nil {
-		if !reflect.DeepEqual(fed.Status.MobileNetworkIds, &v1beta1.MobileNetworkIds{}) {
+		// ADD keeps the codes already known (it used to reset them, losing the previous ones)
+		if fed.Status.MobileNetworkIds == nil {
 			fed.Status.MobileNetworkIds = &v1beta1.MobileNetworkIds{}
 		}
 		if updates.AddMobileNetworkIds.Mcc != nil {
@@ -220,6 +192,10 @@ func (c *k8sClient) UpdateFederationStatus(ctx context.Context, federationCallba
 	if updates.LcmSvcEndPoint != nil {
 		fed.Status.LcmServiceEndPoint = mapServiceEndpointToK8s(updates.LcmSvcEndPoint)
 	}
+	// State notified by the host (e.g. LOCKED when the federation expires)
+	if updates.FederationStatus != nil && *updates.FederationStatus != "" {
+		fed.Status.State = v1beta1.FederationState(*updates.FederationStatus)
+	}
 	fed.Status.UpdateDetails = &v1beta1.UpdateDetails{
 		UpdateDate:    metav1.Time{Time: updates.ModificationDate},
 		ObjectType:    string(updates.ObjectType),
@@ -227,6 +203,54 @@ func (c *k8sClient) UpdateFederationStatus(ctx context.Context, federationCallba
 	}
 	return c.patchK8sStatus(originalFed, fed)
 
+}
+
+// applyZoneUpdates applies the zone part of a GSMA partnerStatusLink callback to the zones of
+// a GUEST federation: ZONES/REMOVE (removeZones), ZONES/ADD (addZones, AVAILABLE unless the
+// zone is already known) and ZONES/STATUS (zoneStatus). The fields are applied whatever the
+// operationType, in this order, so that a non-standard callback carrying more of them (e.g.
+// ADD + zoneStatus) still gives the expected result.
+func applyZoneUpdates(current []v1beta1.ZoneDetails, updates *models.PartnerStatusLinkJSONRequestBody) []v1beta1.ZoneDetails {
+	res := current
+	if updates.RemoveZones != nil {
+		toRemove := make(map[string]bool, len(*updates.RemoveZones))
+		for _, id := range *updates.RemoveZones {
+			toRemove[id] = true
+		}
+		kept := make([]v1beta1.ZoneDetails, 0, len(res))
+		for _, z := range res {
+			if !toRemove[z.ZoneId] {
+				kept = append(kept, z)
+			}
+		}
+		res = kept
+	}
+	if updates.AddZones != nil {
+		existing := make(map[string]bool, len(res))
+		for _, z := range res {
+			existing[z.ZoneId] = true
+		}
+		var added []models.ZoneDetails
+		for _, z := range *updates.AddZones {
+			if !existing[z.ZoneId] { // already offered: do not duplicate it
+				existing[z.ZoneId] = true
+				added = append(added, z)
+			}
+		}
+		res = append(res, zones.FromAPI(added, nil)...)
+	}
+	if updates.ZoneStatus != nil {
+		status := make(map[string]string, len(*updates.ZoneStatus))
+		for _, zs := range *updates.ZoneStatus {
+			status[zs.ZoneId] = string(zs.Status)
+		}
+		for i := range res {
+			if s, ok := status[res[i].ZoneId]; ok {
+				res[i].Status = s
+			}
+		}
+	}
+	return res
 }
 
 func (c *k8sClient) RemoveFederation(ctx context.Context, federationContextID string) error {
@@ -240,61 +264,74 @@ func (c *k8sClient) RemoveFederation(ctx context.Context, federationContextID st
 	return nil
 }
 
+// RenewFederation (HOST side) restarts the validity window of the federation from now and
+// brings it back to AVAILABLE, also when it is LOCKED.
+func (c *k8sClient) RenewFederation(ctx context.Context, federationContextID string) (*v1beta1.Federation, error) {
+	fed, err := c.searchFederation(ctx, federationContextID, "HOST")
+	if err != nil {
+		return nil, err
+	}
+	originalFed := fed.DeepCopy()
+	fed.SetValidity(time.Now())
+	fed.Status.State = v1beta1.FederationStateAvailable
+	if err := c.patchK8sStatus(originalFed, fed); err != nil {
+		return nil, err
+	}
+	return fed, nil
+}
+
 func (c *k8sClient) AddAvailabilityZones(ctx context.Context, federationContextId string, azs []string) error {
 	fed, err := c.searchFederation(ctx, federationContextId, "HOST")
 	if err != nil {
 		return err
 	}
 	originalFed := fed.DeepCopy()
-	zones := fed.Status.ZoneDetails
-	if azs != nil {
-		for _, az := range azs {
-			for _, z := range zones {
-				if z.ZoneId == az {
-					z.Status = string(v1beta1.ZoneStateAvailable)
-				}
-			}
+	accepted := make(map[string]bool, len(azs))
+	for _, az := range azs {
+		accepted[az] = true
+	}
+	// by index: ranging by value modified a copy, so the status was never saved
+	for i := range fed.Status.ZoneDetails {
+		if accepted[fed.Status.ZoneDetails[i].ZoneId] {
+			fed.Status.ZoneDetails[i].Status = string(v1beta1.ZoneStateAvailable)
 		}
 	}
 	return c.patchK8sStatus(originalFed, fed)
 }
 
+// RemoveAvailabilityZone (HOST side, GSMA ZoneUnsubscribe) releases a zone the guest had
+// subscribed to: the zone stays offered, its status goes back to empty ("offered").
+func (c *k8sClient) RemoveAvailabilityZone(ctx context.Context, federationContextID, id string) error {
+	fed, err := c.searchFederation(ctx, federationContextID, "HOST")
+	if err != nil {
+		return err
+	}
+	originalFed := fed.DeepCopy()
+	for i := range fed.Status.ZoneDetails {
+		if fed.Status.ZoneDetails[i].ZoneId == id {
+			fed.Status.ZoneDetails[i].Status = ""
+			return c.patchK8sStatus(originalFed, fed)
+		}
+	}
+	return errors.Wrapf(ErrNotFound, "zone %s not offered in federation %s", id, federationContextID)
+}
+
 func (c *k8sClient) PartnerDetailsCallback(ctx context.Context, federationCallbackId models.FederationContextId, request *models.PartnerDetailsCallbackJSONRequestBody) (*v1beta1.Federation, error) {
-	fed, err := c.searchFederation(ctx, federationCallbackId, "HOST")
+	// The partnerDetailsCallbackLink is called by the host on the guest: the federation to
+	// update is the GUEST one (searching HOST always returned "not found").
+	fed, err := c.searchFederation(ctx, federationCallbackId, "GUEST")
 	if err != nil {
 		return nil, err
 	}
 	origFed := fed.DeepCopy()
 	if request.EdgeDiscoveryServiceEndPoint != nil {
-		fed.Status.EdgeDiscoveryServiceEndPoint = &v1beta1.ServiceEndpoint{
-			Fqdn:          *request.EdgeDiscoveryServiceEndPoint.Fqdn,
-			Port:          request.EdgeDiscoveryServiceEndPoint.Port,
-			Ipv4Addresses: *request.EdgeDiscoveryServiceEndPoint.Ipv4Addresses,
-			// Ipv6Addresses: *request.EdgeDiscoveryServiceEndPoint.Ipv6Addresses,
-		}
+		fed.Status.EdgeDiscoveryServiceEndPoint = mapServiceEndpointToK8s(request.EdgeDiscoveryServiceEndPoint)
 	}
 	if request.LcmServiceEndPoint != nil {
-		fed.Status.LcmServiceEndPoint = &v1beta1.ServiceEndpoint{
-			Fqdn:          *request.LcmServiceEndPoint.Fqdn,
-			Port:          request.LcmServiceEndPoint.Port,
-			Ipv4Addresses: *request.LcmServiceEndPoint.Ipv4Addresses,
-			// Ipv6Addresses: *request.LcmServiceEndPoint.Ipv6Addresses,
-		}
+		fed.Status.LcmServiceEndPoint = mapServiceEndpointToK8s(request.LcmServiceEndPoint)
 	}
 	if request.OfferedAvailabilityZones != nil {
-		offeredZones := make([]v1beta1.ZoneDetails, len(*request.OfferedAvailabilityZones))
-		for i, zd := range *request.OfferedAvailabilityZones {
-			var geoLocation string
-			if zd.Geolocation != nil {
-				geoLocation = *zd.Geolocation
-			}
-			offeredZones[i] = v1beta1.ZoneDetails{
-				GeographyDetails: zd.GeographyDetails,
-				Geolocation:      geoLocation,
-				ZoneId:           zd.ZoneId,
-			}
-		}
-		fed.Status.ZoneDetails = offeredZones
+		fed.Status.ZoneDetails = zones.FromAPI(*request.OfferedAvailabilityZones, fed.Status.ZoneDetails)
 	}
 	if request.PartnerOPCountryCode != nil {
 		fed.Status.PartnerOPCountryCode = *request.PartnerOPCountryCode
@@ -307,8 +344,10 @@ func (c *k8sClient) PartnerDetailsCallback(ctx context.Context, federationCallba
 	}
 	if request.PartnerOPMobileNetworkCodes != nil {
 		fed.Status.MobileNetworkIds = &v1beta1.MobileNetworkIds{
-			Mcc:  *request.PartnerOPMobileNetworkCodes.Mcc,
-			Mncs: *request.PartnerOPMobileNetworkCodes.Mncs,
+			Mcc: defaultIfNil(request.PartnerOPMobileNetworkCodes.Mcc),
+		}
+		if request.PartnerOPMobileNetworkCodes.Mncs != nil {
+			fed.Status.MobileNetworkIds.Mncs = *request.PartnerOPMobileNetworkCodes.Mncs
 		}
 	}
 	fed.Status.FederationExpiryDate = metav1.NewTime(request.FederationExpiryDate)
@@ -332,17 +371,15 @@ func mapServiceEndpointToK8s(apiEndpoint *models.ServiceEndpoint) *v1beta1.Servi
 	if apiEndpoint.Fqdn != nil {
 		k8sEndpoint.Fqdn = *apiEndpoint.Fqdn
 	}
+	// append: indexing the nil slices of k8sEndpoint used to panic on the first address
 	if apiEndpoint.Ipv4Addresses != nil {
-		source := *apiEndpoint.Ipv4Addresses
-		for i, ip := range source {
-			k8sEndpoint.Ipv4Addresses[i] = ip
-		}
+		k8sEndpoint.Ipv4Addresses = append(k8sEndpoint.Ipv4Addresses, *apiEndpoint.Ipv4Addresses...)
 	}
-
 	if apiEndpoint.Ipv6Addresses != nil {
-		source := *apiEndpoint.Ipv6Addresses
-		for i, ip := range source {
-			k8sEndpoint.Ipv6Addresses[i] = ip.(string)
+		for _, ip := range *apiEndpoint.Ipv6Addresses {
+			if s, ok := ip.(string); ok {
+				k8sEndpoint.Ipv6Addresses = append(k8sEndpoint.Ipv6Addresses, s)
+			}
 		}
 	}
 

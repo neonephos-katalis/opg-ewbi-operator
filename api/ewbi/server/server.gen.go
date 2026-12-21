@@ -44,7 +44,7 @@ type ServerInterface interface {
 	// (POST /{federationCallbackId}/fileStatusCallbackLink)
 	FileStatusCallbackLink(ctx echo.Context, federationCallbackId FederationCallbackId) error
 
-	// (POST /{federationCallbackId}/partnerDetailsCallbackLink')
+	// (POST /{federationCallbackId}/partnerDetailsCallbackLink)
 	PartnerDetailsCallback(ctx echo.Context, federationCallbackId FederationCallbackId) error
 
 	// (POST /{federationCallbackId}/partnerStatusLink)
@@ -2323,7 +2323,7 @@ func RegisterHandlersWithBaseURL(router EchoRouter, si ServerInterface, baseURL 
 	router.POST(baseURL+"/:federationCallbackId/artefactStatusCallbackLink", wrapper.ArtefactStatusCallbackLink)
 	router.POST(baseURL+"/:federationCallbackId/availZoneNotifLink", wrapper.AvailZoneNotifLink)
 	router.POST(baseURL+"/:federationCallbackId/fileStatusCallbackLink", wrapper.FileStatusCallbackLink)
-	router.POST(baseURL+"/:federationCallbackId/partnerDetailsCallbackLink'", wrapper.PartnerDetailsCallback)
+	router.POST(baseURL+"/:federationCallbackId/partnerDetailsCallbackLink", wrapper.PartnerDetailsCallback)
 	router.POST(baseURL+"/:federationCallbackId/partnerStatusLink", wrapper.PartnerStatusLink)
 	router.POST(baseURL+"/:federationCallbackId/resourceReservationCallbackLink", wrapper.ResourceReservationCallbackLink)
 	router.POST(baseURL+"/:federationContextId/alarms", wrapper.CreateAlarmReportingSubscription)
@@ -12295,7 +12295,7 @@ type StrictServerInterface interface {
 	// (POST /{federationCallbackId}/fileStatusCallbackLink)
 	FileStatusCallbackLink(ctx context.Context, request FileStatusCallbackLinkRequestObject) (FileStatusCallbackLinkResponseObject, error)
 
-	// (POST /{federationCallbackId}/partnerDetailsCallbackLink')
+	// (POST /{federationCallbackId}/partnerDetailsCallbackLink)
 	PartnerDetailsCallback(ctx context.Context, request PartnerDetailsCallbackRequestObject) (PartnerDetailsCallbackResponseObject, error)
 
 	// (POST /{federationCallbackId}/partnerStatusLink)

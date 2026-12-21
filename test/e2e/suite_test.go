@@ -23,6 +23,9 @@ type testContext struct {
 	// (E2E_CLUSTER_WIDE=true): the resources then live outside the release namespaces.
 	clusterWide bool
 
+	// hostFederation is the HOST Federation on partnerop, found by stage 01.
+	hostFederation client.ObjectKey
+
 	federationName      string
 	federationContextID string
 	origOPFederationID  string
@@ -114,4 +117,5 @@ func TestFederationWalkthrough(t *testing.T) {
 	t.Run("05_ApplicationOnboarding", func(t *testing.T) { runAppOnboardingStage(t, tc, partneropClient, originatingopClient) })
 	t.Run("06_ApplicationDeployment", func(t *testing.T) { runAppDeploymentStage(t, tc, partneropClient, originatingopClient) })
 	t.Run("07_ConsumptionMonitoring", func(t *testing.T) { runConsumptionMonitoringStage(t, tc, partneropClient, originatingopClient) })
+	t.Run("08_ExpiryAndRenewal", func(t *testing.T) { runExpiryRenewalStage(t, tc, partneropClient, originatingopClient) })
 }

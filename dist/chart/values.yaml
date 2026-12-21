@@ -79,6 +79,11 @@ rbac:
   namespaced: false
   helpers:
     enabled: false
+  # Users allowed to delete HOST-relation resources, besides the release service account
+  # (operator and federation API). In K8s mode the guest operator deletes its resources on
+  # this cluster with its own service account: keep it in this list.
+  hostDeleteProtectionExemptUsers:
+    - system:serviceaccount:host:guest-sa
 
 serviceAccount:
   enabled: true

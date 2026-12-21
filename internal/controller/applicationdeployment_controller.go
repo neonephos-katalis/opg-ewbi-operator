@@ -150,10 +150,6 @@ func (r *ApplicationDeploymentReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, err
 	}
 
-	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only)
-	if !CheckFederationState(fed, isRest, "AppDeploy", appDeploy.Name, appDeploy.Namespace) {
-		return ctrl.Result{}, nil
-	}
 	// Get the appropriate external client based on the federation technology
 
 	// Handle deletion of the ApplicationDeployment resource
@@ -167,6 +163,13 @@ func (r *ApplicationDeploymentReconciler) Reconcile(ctx context.Context, req ctr
 		if controllerutil.RemoveFinalizer(&appDeploy, v1beta1.ApplicationDeploymentFinalizer) {
 			log.Info(">>> [AppDeploy] Removed basic finalizer for ApplicationDeployment, exiting...", "name", appDeploy.Name, "namespace", appDeploy.Namespace)
 		}
+		return ctrl.Result{}, nil
+	}
+
+	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only).
+	// Done after the deletion handling: a LOCKED federation must still allow its resources to be cleaned up,
+	// otherwise their finalizer is never removed and they stay in Terminating forever.
+	if !CheckFederationState(fed, isRest, "AppDeploy", appDeploy.Name, appDeploy.Namespace) {
 		return ctrl.Result{}, nil
 	}
 
@@ -199,9 +202,18 @@ func (r *ApplicationDeploymentReconciler) Reconcile(ctx context.Context, req ctr
 		}
 	} else {
 		// Guest ApplicationDeployment handling
+		// The id label is written together with the create sent to the partner. A reconcile that
+		// sees the label but still an empty state runs before the status patch of the reconcile
+		// that sent it (the label patch triggers it): do not send the create a second time.
+		// REST only: there a second create is a second POST, answered 409. In K8s mode the create
+		// is an idempotent apply, and the state is copied from the HOST resource, which is empty
+		// until the host operator reconciles it: the guest must keep applying until it is set.
+		if isRest && isNewAppDeploy && appDeploy.Labels[v1beta1.ResourceIdLabel] != "" {
+			log.Info(">>> [AppDeploy] Create already sent to the partner, waiting for its status.", "name", appDeploy.Name, "namespace", appDeploy.Namespace)
+			return ctrl.Result{}, nil
+		}
 		if isNewAppDeploy {
-			appDeploy.Status.AppInstanceInfo.AppInstanceState = v1beta1.ApplicationDeploymentStatePending
-
+			// Wait for the zone and the onboarding before touching the state (see Artefact).
 			// Check if the ZONE si AVAILABLE
 			if !isRest {
 				zoneObj := &v1beta1.AvailabilityZone{}
@@ -246,6 +258,7 @@ func (r *ApplicationDeploymentReconciler) Reconcile(ctx context.Context, req ctr
 				log.Info(">>> [AppOnboard] ApplicationOnboarding is not ONBOARDED for ApplicationDeployment.", "name", appDeploy.Name, "namespace", appDeploy.Namespace, "appId", appDeploy.Spec.AppId, "state", appOnboardObj.Status.State)
 				return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 			}
+			appDeploy.Status.AppInstanceInfo.AppInstanceState = v1beta1.ApplicationDeploymentStatePending
 			if err := extClient.CreateApplicationDeployment(ctx, &appDeploy, fed); err != nil {
 				log.Error(err, ">>> [AppDeploy] Error APPLYING/UPDATING SPEC ApplicationDeployment.", "name", appDeploy.Name, "namespace", appDeploy.Namespace)
 				return ctrl.Result{}, err

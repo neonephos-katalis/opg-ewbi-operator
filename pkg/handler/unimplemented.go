@@ -60,13 +60,6 @@ func (s *handler) RemoveISVResPool(c echo.Context, federationContextId models.Fe
 	return c.JSON(http.StatusNotImplemented, nil)
 }
 
-// Asservate usage of a partner OP zone.
-// Originating OP informs partner OP that it will no longer access the specified zone.
-// (DELETE /{federationContextId}/zones/{zoneId})
-func (s *handler) ZoneUnsubscribe(c echo.Context, federationContextId models.FederationContextId, zoneId models.ZoneIdentifier) error {
-	return c.JSON(http.StatusNotImplemented, nil)
-}
-
 // Updates partner OP about changes in application compute resource requirements,
 // QOS Profile, associated descriptor, or change in associated components
 // (PATCH /{federationContextId}/application/onboarding/app/{appId})
@@ -210,9 +203,6 @@ func (s *handler) RemoveOperationPolicies(ctx echo.Context, federationContextId 
 	return ctx.JSON(http.StatusNotImplemented, nil)
 }
 func (s *handler) RemoveServiceAPISession(ctx echo.Context, federationContextId models.FederationContextId, connectID models.ConnectID, customerID models.CustomerID) error {
-	return ctx.JSON(http.StatusNotImplemented, nil)
-}
-func (s *handler) RenewFederation(ctx echo.Context, federationContextId models.FederationContextId) error {
 	return ctx.JSON(http.StatusNotImplemented, nil)
 }
 func (s *handler) RetrieveAppPolicyTemplates(ctx echo.Context, federationContextId models.FederationContextId, applPolicySubsId models.EventSubscriptionIdentifier, params models.RetrieveAppPolicyTemplatesParams) error {

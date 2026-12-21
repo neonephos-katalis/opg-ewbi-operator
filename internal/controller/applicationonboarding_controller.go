@@ -150,10 +150,6 @@ func (r *ApplicationOnboardingReconciler) Reconcile(ctx context.Context, req ctr
 		log.Error(err, ">>> [AppOnboard] Should always have a parent federation.", "name", appOnboard.Name, "namespace", appOnboard.Namespace)
 		return ctrl.Result{}, err
 	}
-	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only)
-	if !CheckFederationState(fed, isRest, "AppOnboard", appOnboard.Name, appOnboard.Namespace) {
-		return ctrl.Result{}, nil
-	}
 
 	// Handle deletion of the ApplicationOnboarding resource
 	if !appOnboard.GetDeletionTimestamp().IsZero() {
@@ -180,6 +176,13 @@ func (r *ApplicationOnboardingReconciler) Reconcile(ctx context.Context, req ctr
 		if controllerutil.RemoveFinalizer(&appOnboard, v1beta1.ApplicationOnboardingFinalizer) {
 			log.Info(">>> [AppOnboard] Removed basic finalizer for ApplicationOnboarding, exiting...", "name", appOnboard.Name, "namespace", appOnboard.Namespace)
 		}
+		return ctrl.Result{}, nil
+	}
+
+	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only).
+	// Done after the deletion handling: a LOCKED federation must still allow its resources to be cleaned up,
+	// otherwise their finalizer is never removed and they stay in Terminating forever.
+	if !CheckFederationState(fed, isRest, "AppOnboard", appOnboard.Name, appOnboard.Namespace) {
 		return ctrl.Result{}, nil
 	}
 
@@ -212,8 +215,18 @@ func (r *ApplicationOnboardingReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, nil
 	} else {
 		// Guest ApplicationOnboarding handling
+		// The id label is written together with the create sent to the partner. A reconcile that
+		// sees the label but still an empty state runs before the status patch of the reconcile
+		// that sent it (the label patch triggers it): do not send the create a second time.
+		// REST only: there a second create is a second POST, answered 409. In K8s mode the create
+		// is an idempotent apply, and the state is copied from the HOST resource, which is empty
+		// until the host operator reconciles it: the guest must keep applying until it is set.
+		if isRest && isNewAppOnboard && appOnboard.Labels[v1beta1.ResourceIdLabel] != "" {
+			log.Info(">>> [AppOnboard] Create already sent to the partner, waiting for its status.", "name", appOnboard.Name, "namespace", appOnboard.Namespace)
+			return ctrl.Result{}, nil
+		}
 		if isNewAppOnboard {
-			appOnboard.Status.State = v1beta1.ApplicationOnboardingStatePending
+			// Wait for the artefacts before touching the state (see Artefact).
 			appComponentSpec := appOnboard.Spec.AppInfo.AppComponentSpecs
 
 			for _, appComponent := range appComponentSpec {
@@ -229,7 +242,8 @@ func (r *ApplicationOnboardingReconciler) Reconcile(ctx context.Context, req ctr
 					return ctrl.Result{}, err
 				}
 				if len(artList.Items) == 0 {
-					log.Info(">>> [Artefact] No Artefact foud for AppOnboard ", "name", appOnboard.Name, "naemspace", appOnboard.Namespace, "artefactId", appComponent.ArtefactId)
+					log.Info(">>> [AppOnboard] No Artefact found for ApplicationOnboarding, waiting.", "name", appOnboard.Name, "namespace", appOnboard.Namespace, "artefactId", appComponent.ArtefactId)
+					return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 				}
 				artObj = &artList.Items[0]
 				if artObj.Status.State != v1beta1.ArtefactStateReady {
@@ -237,6 +251,7 @@ func (r *ApplicationOnboardingReconciler) Reconcile(ctx context.Context, req ctr
 					return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 				}
 			}
+			appOnboard.Status.State = v1beta1.ApplicationOnboardingStatePending
 			if err := extClient.CreateApplicationOnboarding(ctx, &appOnboard, fed); err != nil {
 				log.Error(err, ">>> [AppOnboard] Error APPLYING/UPDATING SPEC ApplicationOnboarding.", "name", appOnboard.Name, "namespace", appOnboard.Namespace)
 				return ctrl.Result{}, err

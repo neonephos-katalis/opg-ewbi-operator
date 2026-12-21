@@ -48,18 +48,15 @@ func mapServiceEndpointToK8s(apiEndpoint *models.ServiceEndpoint) *v1beta1.Servi
 	if apiEndpoint.Fqdn != nil {
 		k8sEndpoint.Fqdn = *apiEndpoint.Fqdn
 	}
+	// append: indexing the nil Ipv4Addresses slice used to panic on the first address
 	if apiEndpoint.Ipv4Addresses != nil {
-		source := *apiEndpoint.Ipv4Addresses
-		for i, ip := range source {
-			k8sEndpoint.Ipv4Addresses[i] = ip
-		}
+		k8sEndpoint.Ipv4Addresses = append(k8sEndpoint.Ipv4Addresses, *apiEndpoint.Ipv4Addresses...)
 	}
-
 	if apiEndpoint.Ipv6Addresses != nil {
-		source := *apiEndpoint.Ipv6Addresses
-		k8sEndpoint.Ipv6Addresses = make([]string, len(source))
-		for i, ip := range source {
-			k8sEndpoint.Ipv6Addresses[i] = ip.(string)
+		for _, ip := range *apiEndpoint.Ipv6Addresses {
+			if s, ok := ip.(string); ok {
+				k8sEndpoint.Ipv6Addresses = append(k8sEndpoint.Ipv6Addresses, s)
+			}
 		}
 	}
 

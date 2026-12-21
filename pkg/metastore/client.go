@@ -18,6 +18,7 @@ type Client interface {
 	CreateFederation(ctx context.Context, fed *Federation) (*v1beta1.Federation, error)
 	UpdateFederationStatus(ctx context.Context, federationCallbackID string, updates *models.PartnerStatusLinkJSONRequestBody) error
 	RemoveFederation(ctx context.Context, federationContextID string) error
+	RenewFederation(ctx context.Context, federationContextID string) (*v1beta1.Federation, error)
 	PartnerDetailsCallback(ctx context.Context, federationContextId models.FederationContextId, request *models.PartnerDetailsCallbackJSONRequestBody) (*v1beta1.Federation, error)
 
 	GetImage(ctx context.Context, federationContextID, id string) (*Image, error)
@@ -39,7 +40,7 @@ type Client interface {
 	AddApplicationDeployment(ctx context.Context, dep *ApplicationInstance) (*v1beta1.ApplicationDeployment, error)
 	GetApplicationDeployment(ctx context.Context, federationContextID, id string) (*ApplicationInstance, error)
 	UpdateApplicationDeploymentStatus(ctx context.Context, federationCallbackID string, updates *models.AppInstCallbackLinkJSONRequestBody) error
-	RemoveApplicationDeployment(ctx context.Context, federationContextID, appInstanceId, appId string) error
+	RemoveApplicationDeployment(ctx context.Context, federationContextID, appId, appInstanceId string) error
 
 	GetApplicationDeploymentDetails(ctx context.Context, federationContextID, id string) (*ApplicationInstanceDetails, error)
 

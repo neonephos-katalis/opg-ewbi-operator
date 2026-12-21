@@ -26,9 +26,8 @@ import (
 // resource) in a namespace of its own, fedrest-<id>: the test looks it up in all namespaces and
 // follows the next resources there.
 //
-// AvailabilityZone and ConsumptionMonitoring are not implemented on the REST path
-// (internal/rest/availabilityzones_rest.go, internal/rest/consumptionmonitoring_rest.go),
-// so those stages are reported as SKIP.
+// ConsumptionMonitoring is not implemented on the REST path
+// (internal/rest/consumptionmonitoring_rest.go), so that stage is reported as SKIP.
 func TestRestFederationWalkthrough(t *testing.T) {
 	partneropContext := getenv("E2E_PARTNEROP_CONTEXT", "kind-partnerop")
 	originatingopContext := getenv("E2E_ORIGINATINGOP_CONTEXT", "kind-originatingop")
@@ -58,9 +57,7 @@ func TestRestFederationWalkthrough(t *testing.T) {
 	originatingopClient := buildClient(t, originatingopContext)
 
 	t.Run("01_Federation", func(t *testing.T) { runRestFederationStage(t, tc, rc, partneropClient, originatingopClient) })
-	t.Run("02_AvailabilityZone", func(t *testing.T) {
-		t.Skip("AvailabilityZone is not implemented on the REST path (AcceptZone is a no-op)")
-	})
+	t.Run("02_AvailabilityZone", func(t *testing.T) { runRestZoneStage(t, tc, rc, partneropClient, originatingopClient) })
 	t.Run("03_Image", func(t *testing.T) { runRestImageStage(t, tc, rc, partneropClient, originatingopClient) })
 	t.Run("04_Artefact", func(t *testing.T) { runRestArtefactStage(t, tc, rc, partneropClient, originatingopClient) })
 	t.Run("05_ApplicationOnboarding", func(t *testing.T) { runRestAppOnboardingStage(t, tc, rc, partneropClient, originatingopClient) })
@@ -68,6 +65,8 @@ func TestRestFederationWalkthrough(t *testing.T) {
 	t.Run("07_ConsumptionMonitoring", func(t *testing.T) {
 		t.Skip("ConsumptionMonitoring is not implemented on the REST path (CreateConsumptionMonitoring is a no-op)")
 	})
+	t.Run("08_APIContract", func(t *testing.T) { runRestAPIContractStage(t, tc, rc, partneropClient) })
+	t.Run("09_ExpiryAndRenewal", func(t *testing.T) { runRestExpiryRenewalStage(t, tc, partneropClient, originatingopClient) })
 }
 
 // restContext holds the cross-cluster API endpoints used by the REST walkthrough.

@@ -24,6 +24,7 @@ import (
 	opgmodels "github.com/neonephos-katalis/opg-ewbi-operator/api/ewbi/models"
 	"github.com/neonephos-katalis/opg-ewbi-operator/api/operator/v1beta1"
 	"github.com/neonephos-katalis/opg-ewbi-operator/internal/opg"
+	"github.com/neonephos-katalis/opg-ewbi-operator/pkg/uuid"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -63,7 +64,9 @@ func (r *ApplicationDeploymentReconciler) CreateApplicationDeployment(ctx contex
 		ZoneInfo:            zone,
 	}
 	params := opgmodels.InstallAppParams{
-		IdempotencyKey: "1",
+		// GSMA: a unique id in UUID format per request. Derived from the deployment, so that a
+		// retry of the same deployment keeps the key and two deployments never share it.
+		IdempotencyKey: uuid.V5(fed.Status.FederationContextId + a.Spec.AppId + a.Spec.AppInstanceId + a.Spec.ZoneId),
 	}
 	res, err := r.GetOPGClient(
 		fed.Status.FederationContextId,
@@ -98,8 +101,11 @@ func (r *ApplicationDeploymentReconciler) CreateApplicationDeployment(ctx contex
 		handleApplicationDeploymentProblemDetails(log, statusCode, res.ApplicationproblemJSON404)
 		a.Status.AppInstanceInfo.AppInstanceState = v1beta1.ApplicationDeploymentStateFailed
 	case statusCode == 409:
-		handleApplicationDeploymentProblemDetails(log, statusCode, res.ApplicationproblemJSON409)
-		a.Status.AppInstanceInfo.AppInstanceState = v1beta1.ApplicationDeploymentStateFailed
+		// 409 on create: the host already has this resource (e.g. a previous POST whose
+		// reply was lost, or two reconciles racing). It exists on the host, so wait for its
+		// callbacks instead of marking it failed.
+		log.Info(">>> [AppDep][REST] 409 on create: the resource already exists on the host, keeping it PENDING", "name", a.Name, "namespace", a.Namespace)
+		a.Status.AppInstanceInfo.AppInstanceState = v1beta1.ApplicationDeploymentStatePending
 	case statusCode == 422:
 		handleApplicationDeploymentProblemDetails(log, statusCode, res.ApplicationproblemJSON422)
 		a.Status.AppInstanceInfo.AppInstanceState = v1beta1.ApplicationDeploymentStateFailed

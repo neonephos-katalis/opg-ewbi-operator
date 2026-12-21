@@ -17,7 +17,17 @@
 package v1beta1
 
 import (
+	"time"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+const (
+	// FederationValidity is how long a federation stays AVAILABLE on the HOST
+	// after it is created or renewed. Once expired it becomes LOCKED.
+	FederationValidity = 24 * time.Hour
+	// FederationRenewalLead is how long before the expiry the renewal date is set.
+	FederationRenewalLead = time.Hour
 )
 
 type FederationState string
@@ -34,6 +44,9 @@ const (
 
 	FederationPolicyAnnotation  = "opg.ewbi.katalis.com/federation-policy"
 	FederationWatcherAnnotation = "opg.ewbi.katalis.com/federation-stop-watcher"
+	// FederationNotifiedZonesAnnotation (HOST, REST) records the zones and statuses already
+	// notified to the guest, so that only the changes are sent (ZONES/ADD, REMOVE, STATUS).
+	FederationNotifiedZonesAnnotation = "opg.ewbi.katalis.com/notified-zones"
 
 	ResourceIdLabel = "opg.ewbi.katalis.com/id"
 	// finalizers
@@ -331,7 +344,7 @@ type UpdateDetails struct {
 	ObjectType string `json:"objectType,omitempty"`
 
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Enum=CREATE;UPDATE;ADD;REMOVE
+	// +kubebuilder:validation:Enum=CREATE;UPDATE;ADD;REMOVE;STATUS
 	OperationType string `json:"operationType,omitempty"`
 }
 
@@ -445,6 +458,15 @@ type FederationList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitzero"`
 	Items           []Federation `json:"items"`
+}
+
+// SetValidity (re)starts the validity window of a HOST federation from start:
+// expiry = start + FederationValidity, renewal = expiry - FederationRenewalLead.
+// Used both when the federation is created and when it is renewed.
+func (f *Federation) SetValidity(start time.Time) {
+	expiry := start.Add(FederationValidity)
+	f.Status.FederationExpiryDate = metav1.NewTime(expiry)
+	f.Status.FederationRenewalDate = metav1.NewTime(expiry.Add(-FederationRenewalLead))
 }
 
 func init() {

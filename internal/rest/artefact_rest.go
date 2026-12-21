@@ -38,6 +38,14 @@ type ArtefactReconciler struct {
 	opg.OPGClientsMapInterface
 }
 
+// optionalString returns nil for an empty string, so that optional fields are omitted
+func optionalString(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 func handleArtefactProblemDetails(log logr.Logger, code int, p *opgmodels.ProblemDetails) {
 	log.Info(">>> [Artefact][REST] Response with error", "error", code, "details", p)
 }
@@ -59,11 +67,16 @@ func (r *ArtefactReconciler) CreateArtefact(ctx context.Context, art *v1beta1.Ar
 			for _, i := range c.Images {
 				imagesIds = append(imagesIds, opgmodels.FileId(i))
 			}
-			components = append(components, opgmodels.ComponentSpec{
-				CommandLineParams: &opgmodels.CommandLineParams{
+			// commandLineParams is optional in the CR: only send it when it is set
+			var cmdParams *opgmodels.CommandLineParams
+			if c.CommandLineParams != nil {
+				cmdParams = &opgmodels.CommandLineParams{
 					Command:     c.CommandLineParams.Command,
 					CommandArgs: &c.CommandLineParams.CommandArgs,
-				},
+				}
+			}
+			components = append(components, opgmodels.ComponentSpec{
+				CommandLineParams: cmdParams,
 				// CompEnvParams:          &[]opgmodels.CompEnvParams{},
 				ComponentName: c.ComponentName,
 				ComputeResourceProfile: opgmodels.ComputeResourceInfo{
@@ -103,8 +116,32 @@ func (r *ArtefactReconciler) CreateArtefact(ctx context.Context, art *v1beta1.Ar
 		ArtefactVirtType:       opgmodels.ArtefactVirtType(art.Spec.ArtefactBody.ArtefactVirtType),
 		ComponentSpec:          components,
 	}
+	// Optional fields: without them the partner cannot know where to pull the artefact from
+	body := art.Spec.ArtefactBody
+	if body.ArtefactDescription != "" {
+		reqBody.ArtefactDescription = &body.ArtefactDescription
+	}
+	if body.RepoType != "" {
+		repoType := opgmodels.RepoType(body.RepoType)
+		reqBody.RepoType = &repoType
+	}
+	if loc := body.ArtefactRepoLocation; loc != nil && *loc != (v1beta1.ArtefactRepoLocation{}) {
+		reqBody.ArtefactRepoLocation = &opgmodels.ObjectRepoLocation{
+			RepoURL:  optionalString(loc.RepoURL),
+			UserName: optionalString(loc.UserName),
+			Password: optionalString(loc.Password),
+			Token:    optionalString(loc.Token),
+		}
+	}
+	if body.ArtefactFileName != "" {
+		reqBody.ArtefactFileName = &body.ArtefactFileName
+	}
+	if body.ArtefactFileFormat != "" {
+		fileFormat := opgmodels.ArtefactFileFormat(body.ArtefactFileFormat)
+		reqBody.ArtefactFileFormat = &fileFormat
+	}
 
-	body, contentType, err := multipart.SerializeUploadArtefactMultipartBody(reqBody)
+	mpBody, contentType, err := multipart.SerializeUploadArtefactMultipartBody(reqBody)
 	if err != nil {
 		log.Error(err, ">>> [Artefact][REST] Error serializing multipart body", "name", art.Name, "namespace", art.Namespace)
 		return err
@@ -117,7 +154,7 @@ func (r *ArtefactReconciler) CreateArtefact(ctx context.Context, art *v1beta1.Ar
 		context.TODO(),
 		art.Spec.FederationContextId,
 		contentType,
-		body)
+		mpBody)
 
 	if err != nil {
 		log.Error(err, ">>> [Artefact][REST] Error creating Artefact", "name", art.Name, "namespace", art.Namespace)
@@ -141,8 +178,11 @@ func (r *ArtefactReconciler) CreateArtefact(ctx context.Context, art *v1beta1.Ar
 		handleArtefactProblemDetails(log, statusCode, res.ApplicationproblemJSON404)
 		art.Status.State = v1beta1.ArtefactStateError
 	case statusCode == 409:
-		handleArtefactProblemDetails(log, statusCode, res.ApplicationproblemJSON409)
-		art.Status.State = v1beta1.ArtefactStateError
+		// 409 on create: the host already has this resource (e.g. a previous POST whose
+		// reply was lost, or two reconciles racing). It exists on the host, so wait for its
+		// callbacks instead of marking it failed.
+		log.Info(">>> [Artefact][REST] 409 on create: the resource already exists on the host, keeping it PENDING", "name", art.Name, "namespace", art.Namespace)
+		art.Status.State = v1beta1.ArtefactStatePending
 	case statusCode == 422:
 		handleArtefactProblemDetails(log, statusCode, res.ApplicationproblemJSON422)
 		art.Status.State = v1beta1.ArtefactStateError
