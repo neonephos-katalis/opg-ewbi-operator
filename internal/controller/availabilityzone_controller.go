@@ -154,11 +154,6 @@ func (r *ZoneReconciler) Reconcile(
 		return ctrl.Result{}, err
 	}
 
-	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only)
-	if !CheckFederationState(fed, isRest, "AZ", zone.Name, zone.Namespace) {
-		return ctrl.Result{}, nil
-	}
-
 	// Handle deletion of the AZ resource
 	if !zone.GetDeletionTimestamp().IsZero() {
 		if isGuest {
@@ -179,6 +174,13 @@ func (r *ZoneReconciler) Reconcile(
 		if controllerutil.RemoveFinalizer(&zone, v1beta1.AvailabilityZoneFinalizer) {
 			log.Info(">>> [AZ] Removed basic finalizer for AZ, exiting...", "name", zone.Name, "namespace", zone.Namespace)
 		}
+		return ctrl.Result{}, nil
+	}
+
+	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only).
+	// Done after the deletion handling: a LOCKED federation must still allow its resources to be cleaned up,
+	// otherwise their finalizer is never removed and they stay in Terminating forever.
+	if !CheckFederationState(fed, isRest, "AZ", zone.Name, zone.Namespace) {
 		return ctrl.Result{}, nil
 	}
 

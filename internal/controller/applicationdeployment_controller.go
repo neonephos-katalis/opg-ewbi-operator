@@ -150,10 +150,6 @@ func (r *ApplicationDeploymentReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, err
 	}
 
-	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only)
-	if !CheckFederationState(fed, isRest, "AppDeploy", appDeploy.Name, appDeploy.Namespace) {
-		return ctrl.Result{}, nil
-	}
 	// Get the appropriate external client based on the federation technology
 
 	// Handle deletion of the ApplicationDeployment resource
@@ -167,6 +163,13 @@ func (r *ApplicationDeploymentReconciler) Reconcile(ctx context.Context, req ctr
 		if controllerutil.RemoveFinalizer(&appDeploy, v1beta1.ApplicationDeploymentFinalizer) {
 			log.Info(">>> [AppDeploy] Removed basic finalizer for ApplicationDeployment, exiting...", "name", appDeploy.Name, "namespace", appDeploy.Namespace)
 		}
+		return ctrl.Result{}, nil
+	}
+
+	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only).
+	// Done after the deletion handling: a LOCKED federation must still allow its resources to be cleaned up,
+	// otherwise their finalizer is never removed and they stay in Terminating forever.
+	if !CheckFederationState(fed, isRest, "AppDeploy", appDeploy.Name, appDeploy.Namespace) {
 		return ctrl.Result{}, nil
 	}
 

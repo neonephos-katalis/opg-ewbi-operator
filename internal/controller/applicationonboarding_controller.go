@@ -150,10 +150,6 @@ func (r *ApplicationOnboardingReconciler) Reconcile(ctx context.Context, req ctr
 		log.Error(err, ">>> [AppOnboard] Should always have a parent federation.", "name", appOnboard.Name, "namespace", appOnboard.Namespace)
 		return ctrl.Result{}, err
 	}
-	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only)
-	if !CheckFederationState(fed, isRest, "AppOnboard", appOnboard.Name, appOnboard.Namespace) {
-		return ctrl.Result{}, nil
-	}
 
 	// Handle deletion of the ApplicationOnboarding resource
 	if !appOnboard.GetDeletionTimestamp().IsZero() {
@@ -180,6 +176,13 @@ func (r *ApplicationOnboardingReconciler) Reconcile(ctx context.Context, req ctr
 		if controllerutil.RemoveFinalizer(&appOnboard, v1beta1.ApplicationOnboardingFinalizer) {
 			log.Info(">>> [AppOnboard] Removed basic finalizer for ApplicationOnboarding, exiting...", "name", appOnboard.Name, "namespace", appOnboard.Namespace)
 		}
+		return ctrl.Result{}, nil
+	}
+
+	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only).
+	// Done after the deletion handling: a LOCKED federation must still allow its resources to be cleaned up,
+	// otherwise their finalizer is never removed and they stay in Terminating forever.
+	if !CheckFederationState(fed, isRest, "AppOnboard", appOnboard.Name, appOnboard.Namespace) {
 		return ctrl.Result{}, nil
 	}
 

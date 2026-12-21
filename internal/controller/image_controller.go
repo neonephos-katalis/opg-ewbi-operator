@@ -153,11 +153,6 @@ func (r *ImageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res 
 		return ctrl.Result{}, err
 	}
 
-	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only)
-	if !CheckFederationState(fed, isRest, "Image", image.Name, image.Namespace) {
-		return ctrl.Result{}, nil
-	}
-
 	// Handle deletion of the image resource
 	if !image.GetDeletionTimestamp().IsZero() {
 		if isGuest {
@@ -178,6 +173,13 @@ func (r *ImageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res 
 		if controllerutil.RemoveFinalizer(&image, v1beta1.ImageFinalizer) {
 			log.Info(">>> [Image] Removed basic finalizer for Image, exiting...", "name", image.Name, "namespace", image.Namespace)
 		}
+		return ctrl.Result{}, nil
+	}
+
+	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only).
+	// Done after the deletion handling: a LOCKED federation must still allow its resources to be cleaned up,
+	// otherwise their finalizer is never removed and they stay in Terminating forever.
+	if !CheckFederationState(fed, isRest, "Image", image.Name, image.Namespace) {
 		return ctrl.Result{}, nil
 	}
 

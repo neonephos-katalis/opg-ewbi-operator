@@ -151,11 +151,6 @@ func (r *ArtefactReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		return ctrl.Result{}, err
 	}
 
-	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only)
-	if !CheckFederationState(fed, isRest, "Artefact", art.Name, art.Namespace) {
-		return ctrl.Result{}, nil
-	}
-
 	// Handle deletion of the Artefact resource
 	if !art.GetDeletionTimestamp().IsZero() {
 		if isGuest {
@@ -178,6 +173,13 @@ func (r *ArtefactReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		if controllerutil.RemoveFinalizer(&art, v1beta1.ArtefactFinalizer) {
 			log.Info(">>> [Artefact] Removed basic finalizer for Artefact, exiting...", "name", art.Name, "namespace", art.Namespace)
 		}
+		return ctrl.Result{}, nil
+	}
+
+	// Check if the federation is locked and stop the watcher if it is (K8s only) or stop the callbacks if it is (REST only).
+	// Done after the deletion handling: a LOCKED federation must still allow its resources to be cleaned up,
+	// otherwise their finalizer is never removed and they stay in Terminating forever.
+	if !CheckFederationState(fed, isRest, "Artefact", art.Name, art.Namespace) {
 		return ctrl.Result{}, nil
 	}
 
