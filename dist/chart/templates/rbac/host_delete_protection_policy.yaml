@@ -19,9 +19,11 @@ spec:
       - consumptionmonitorings
   matchConditions:
   - name: exclude-controller-manager
-    # WARNING update the following line with the correct name for guest's service account
+    # Exempt the release service account (operator and federation API, which deletes HOST
+    # resources on behalf of the partner in REST mode) and rbac.hostDeleteProtectionExemptUsers
+    # (by default the K8s-mode guest service account, as before).
     expression: >-
-      request.userInfo.username != "system:serviceaccount:host:guest-sa"
+      !(request.userInfo.username in [{{ printf "system:serviceaccount:%s:%s" .Release.Namespace (include "opg-ewbi.serviceAccountName" .) | quote }}{{ range (.Values.rbac.hostDeleteProtectionExemptUsers | default list) }}, {{ . | quote }}{{ end }}])
   validations:
   - expression: >-
       !(
